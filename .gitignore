@@ -1,0 +1,28 @@
+# Python & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+.venv_mac/
+venv/
+env/
+
+# Build & packaging artifacts
+build/
+dist/
+*.spec.bak
+packaging/icon.ico
+packaging/icon.png
+packaging/icon.icns
+packaging/LumenWord.iconset/
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local user data / secrets (never commit API keys or personal vocab!)
+*.db
+*.sqlite
+settings.json

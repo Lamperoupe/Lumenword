@@ -1,0 +1,64 @@
+name: Build Windows & macOS Releases
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+      - name: Build Windows package
+        run: |
+          python packaging/generate_icons.py
+          pyinstaller --noconfirm --clean packaging/LumenWord.spec
+          powershell -Command "Compress-Archive -Path 'dist/LumenWord/*' -DestinationPath 'dist/LumenWord-Windows-x64.zip' -Force"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LumenWord-Windows-x64
+          path: dist/LumenWord-Windows-x64.zip
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build macOS .app and .dmg
+        run: |
+          chmod +x packaging/build_mac.sh
+          ./packaging/build_mac.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LumenWord-macOS
+          path: dist/LumenWord-macOS.dmg
+
+  release:
+    needs: [build-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/LumenWord-Windows-x64/LumenWord-Windows-x64.zip
+            artifacts/LumenWord-macOS/LumenWord-macOS.dmg

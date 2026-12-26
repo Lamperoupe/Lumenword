@@ -99,21 +99,6 @@ python main.py
 
 ---
 
-## Building & GitHub Actions Dual-Platform Releases
-
-This repository includes [`.github/workflows/build-release.yml`](.github/workflows/build-release.yml) for automated cloud builds on both `windows-latest` and `macos-latest`:
-
-- **Automatic Release on Tag**:
-  ```bash
-  git tag v1.2.0
-  git push origin v1.2.0
-  ```
-  GitHub Actions builds and publishes both `LumenWord-Windows-x64.zip` and `LumenWord-macOS.dmg` to **Releases**.
-- **Manual Local Build**:
-  - Windows: `packaging\build_win.bat`
-  - macOS: `chmod +x packaging/build_mac.sh && ./packaging/build_mac.sh`
-
----
 
 ## Project Structure
 

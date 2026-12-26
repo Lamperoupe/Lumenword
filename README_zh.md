@@ -99,22 +99,6 @@ python main.py
 
 ---
 
-## 自行打包与 GitHub Actions 双端自动构建
-
-仓库已内置 [`.github/workflows/build-release.yml`](.github/workflows/build-release.yml)，支持在 `windows-latest` 与 `macos-latest` 上云端自动打包（无需本地 Mac）：
-
-- **打标签自动发布 Release**：
-  ```bash
-  git tag v1.2.0
-  git push origin v1.2.0
-  ```
-  约 3 分钟后即可在仓库 **Releases** 页面自动获得 `LumenWord-Windows-x64.zip` 与 `LumenWord-macOS.dmg`。
-- **本地手动打包**：
-  - Windows：运行 `packaging\build_win.bat`
-  - macOS：在 Mac 上运行 `chmod +x packaging/build_mac.sh && ./packaging/build_mac.sh`
-
----
-
 ## 项目结构
 
 ```text

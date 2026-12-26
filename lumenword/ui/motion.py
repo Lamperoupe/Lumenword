@@ -110,6 +110,21 @@ class SlidingSegmentedControl(QWidget):
         self._theme = theme
         self.update()
 
+    def set_labels(self, options: list[tuple[str, str]]) -> None:
+        """Update displayed segment labels live (e.g. when switching UI language)."""
+        cur_key = self._keys[self._index] if self._keys else ""
+        self._options = options
+        self._keys = [k for k, _ in options]
+        self._labels = [lbl for _, lbl in options]
+        if cur_key in self._keys:
+            self._index = self._keys.index(cur_key)
+        else:
+            self._index = 0
+        r = self._segment_rect(self._index)
+        self._pill_x = r.x()
+        self._pill_w = r.width()
+        self.update()
+
     def current_key(self) -> str:
         return self._keys[self._index]
 

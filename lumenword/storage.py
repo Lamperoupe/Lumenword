@@ -8,11 +8,12 @@ import re
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
 
 from lumenword.config import get_data_dir
+from lumenword.i18n import tr
 from lumenword.lemmatizer import clean_text, lemmatize_word, normalize_key
 
 
@@ -44,6 +45,11 @@ class WordEntry:
     created_at: str = ""
     last_seen_at: str = ""
     examples: list[ExampleEntry] = field(default_factory=list)
+    # SM-2 Spaced Repetition fields
+    sr_interval: float = 0.0
+    sr_ease: float = 2.5
+    sr_reps: int = 0
+    next_review_at: str = ""
 
     def formatted_definitions(self) -> str:
         if self.definitions:
@@ -62,6 +68,59 @@ class WordEntry:
 
 def _now_iso() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _compute_sm2_next(
+    interval: float,
+    ease: float,
+    reps: int,
+    rating: str,
+) -> tuple[float, float, int, bool, datetime]:
+    """Standard SM-2 transition for 3-tier ratings: 'again', 'hard', 'good'."""
+    now = datetime.now()
+    ease = max(1.3, float(ease or 2.5))
+    reps = max(0, int(reps or 0))
+    interval = max(0.0, float(interval or 0.0))
+
+    if rating == "again":
+        new_reps = 0
+        new_interval = 0.007  # ~10 minutes
+        new_ease = max(1.3, round(ease - 0.2, 2))
+        next_dt = now + timedelta(minutes=10)
+        return new_interval, new_ease, new_reps, False, next_dt
+
+    if rating == "hard":
+        new_reps = max(1, reps)
+        new_interval = 1.0 if interval < 1.0 else round(interval * 1.2, 1)
+        new_ease = max(1.3, round(ease - 0.15, 2))
+        next_dt = now + timedelta(days=new_interval)
+        return new_interval, new_ease, new_reps, False, next_dt
+
+    # rating == "good"
+    new_reps = reps + 1
+    if new_reps == 1:
+        new_interval = 1.0
+    elif new_reps == 2:
+        new_interval = 6.0
+    else:
+        new_interval = round(max(1.0, interval) * ease, 1)
+    new_ease = min(3.0, round(ease + 0.05, 2))
+    graduated = new_reps >= 3 and new_interval >= 14.0
+    next_dt = now + timedelta(days=new_interval)
+    return new_interval, new_ease, new_reps, graduated, next_dt
+
+
+def preview_sm2_intervals(entry: WordEntry, ui_lang: str = "zh") -> dict[str, str]:
+    """Return human-readable next-interval labels for 'again', 'hard', 'good'."""
+    out: dict[str, str] = {}
+    for rating in ("again", "hard", "good"):
+        iv, _, _, _, _ = _compute_sm2_next(entry.sr_interval, entry.sr_ease, entry.sr_reps, rating)
+        if iv < 0.1:
+            out[rating] = tr("interval_min", ui_lang, n=10)
+        else:
+            days = max(1, int(round(iv)))
+            out[rating] = tr("interval_day", ui_lang, n=days)
+    return out
 
 
 class VocabStorage:
@@ -214,6 +273,18 @@ class VocabStorage:
             if "context_meaning" not in cols:
                 conn.execute("ALTER TABLE examples ADD COLUMN context_meaning TEXT DEFAULT ''")
 
+            wcols = {
+                r["name"] for r in conn.execute("PRAGMA table_info(words)").fetchall()
+            }
+            if "sr_interval" not in wcols:
+                conn.execute("ALTER TABLE words ADD COLUMN sr_interval REAL NOT NULL DEFAULT 0")
+            if "sr_ease" not in wcols:
+                conn.execute("ALTER TABLE words ADD COLUMN sr_ease REAL NOT NULL DEFAULT 2.5")
+            if "sr_reps" not in wcols:
+                conn.execute("ALTER TABLE words ADD COLUMN sr_reps INTEGER NOT NULL DEFAULT 0")
+            if "next_review_at" not in wcols:
+                conn.execute("ALTER TABLE words ADD COLUMN next_review_at TEXT NOT NULL DEFAULT ''")
+
     def _row_to_entry(self, conn: sqlite3.Connection, row: sqlite3.Row) -> WordEntry:
         ex_rows = conn.execute(
             "SELECT * FROM examples WHERE word_id = ? ORDER BY id DESC",
@@ -244,6 +315,7 @@ class VocabStorage:
         except Exception:
             tags = []
 
+        keys = set(row.keys())
         return WordEntry(
             id=row["id"],
             word=row["word"],
@@ -260,6 +332,10 @@ class VocabStorage:
             created_at=row["created_at"] or "",
             last_seen_at=row["last_seen_at"] or "",
             examples=examples,
+            sr_interval=float(row["sr_interval"] or 0.0) if "sr_interval" in keys else 0.0,
+            sr_ease=float(row["sr_ease"] or 2.5) if "sr_ease" in keys else 2.5,
+            sr_reps=int(row["sr_reps"] or 0) if "sr_reps" in keys else 0,
+            next_review_at=str(row["next_review_at"] or "") if "next_review_at" in keys else "",
         )
 
     def find_existing(self, word: str, lemma: str | None = None) -> WordEntry | None:
@@ -585,6 +661,47 @@ class VocabStorage:
         with self._connect() as conn:
             conn.execute("UPDATE words SET mastered = ? WHERE id = ?", (1 if mastered else 0, word_id))
 
+    def review_word(self, word_id: int, rating: str) -> WordEntry | None:
+        """Apply SM-2 spaced repetition rating ('again' | 'hard' | 'good') and persist next_review_at."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM words WHERE id = ?", (word_id,)).fetchone()
+            if not row:
+                return None
+            keys = set(row.keys())
+            cur_iv = float(row["sr_interval"] or 0.0) if "sr_interval" in keys else 0.0
+            cur_ease = float(row["sr_ease"] or 2.5) if "sr_ease" in keys else 2.5
+            cur_reps = int(row["sr_reps"] or 0) if "sr_reps" in keys else 0
+
+            new_iv, new_ease, new_reps, graduated, next_dt = _compute_sm2_next(
+                cur_iv, cur_ease, cur_reps, rating
+            )
+            next_iso = next_dt.strftime("%Y-%m-%d %H:%M:%S")
+            now_iso = _now_iso()
+            conn.execute(
+                """
+                UPDATE words
+                SET sr_interval = ?,
+                    sr_ease = ?,
+                    sr_reps = ?,
+                    next_review_at = ?,
+                    mastered = ?,
+                    last_seen_at = ?
+                WHERE id = ?
+                """,
+                (new_iv, new_ease, new_reps, next_iso, 1 if graduated else 0, now_iso, word_id),
+            )
+            updated = conn.execute("SELECT * FROM words WHERE id = ?", (word_id,)).fetchone()
+            return self._row_to_entry(conn, updated) if updated else None
+
+    def get_due_review_count(self) -> int:
+        now = _now_iso()
+        with self._connect() as conn:
+            cnt = conn.execute(
+                "SELECT COUNT(*) FROM words WHERE mastered = 0 AND (next_review_at = '' OR next_review_at <= ?)",
+                (now,),
+            ).fetchone()[0]
+        return int(cnt)
+
     def delete_word(self, word_id: int) -> None:
         with self._connect() as conn:
             conn.execute("DELETE FROM words WHERE id = ?", (word_id,))
@@ -662,26 +779,64 @@ class VocabStorage:
         return sorted(seen)
 
     def get_stats(self) -> dict[str, int]:
+        now = _now_iso()
         with self._connect() as conn:
             total = conn.execute("SELECT COUNT(*) FROM words").fetchone()[0]
             mastered = conn.execute("SELECT COUNT(*) FROM words WHERE mastered = 1").fetchone()[0]
             frequent = conn.execute("SELECT COUNT(*) FROM words WHERE encounter_count >= 2").fetchone()[0]
             examples = conn.execute("SELECT COUNT(*) FROM examples").fetchone()[0]
+            due = conn.execute(
+                "SELECT COUNT(*) FROM words WHERE mastered = 0 AND (next_review_at = '' OR next_review_at <= ?)",
+                (now,),
+            ).fetchone()[0]
         return {
             "total": total,
             "mastered": mastered,
             "unmastered": total - mastered,
             "frequent": frequent,
             "examples": examples,
+            "due": int(due),
         }
 
     # --- Local fast dictionary, cache & multi-format importer ---
 
-    def lookup_local_fast(self, query: str) -> dict[str, Any] | None:
-        """Zero-I/O RAM-first lookup across personal vocab book, imported local dicts, and cache."""
+    def lookup_local_fast(self, query: str, lang_pair: str = "en>zh-CN") -> dict[str, Any] | None:
+        """Zero-I/O RAM-first lookup across personal vocab book, imported local dicts, and pair-isolated cache."""
         norm = normalize_key(query)
         if not norm:
             return None
+
+        # Non en->zh-CN pairs use pair-isolated lookup_cache so switching target language never returns stale ZH defs
+        if lang_pair != "en>zh-CN":
+            cache_key = f"{lang_pair}::{norm}"
+            with self._connect() as conn:
+                crow = conn.execute(
+                    "SELECT * FROM lookup_cache WHERE query_lower = ? LIMIT 1",
+                    (cache_key,),
+                ).fetchone()
+                if crow is not None:
+                    try:
+                        defs = json.loads(crow["definitions_json"] or "[]")
+                    except Exception:
+                        defs = []
+                    try:
+                        exs = [tuple(x) for x in json.loads(crow["examples_json"] or "[]") if len(x) >= 2]
+                    except Exception:
+                        exs = []
+                    if defs or crow["summary"]:
+                        return {
+                            "headword": crow["headword"],
+                            "lemma": crow["lemma"],
+                            "phonetic_us": crow["phonetic_us"] or "",
+                            "phonetic_uk": crow["phonetic_uk"] or "",
+                            "definitions": defs,
+                            "summary": crow["summary"] or "",
+                            "academic_note": crow["academic_note"] or "",
+                            "extra_examples": exs,
+                            "engine": "local_cache",
+                        }
+            return None
+
         auto_lemma = lemmatize_word(norm)
         cands = [norm] if auto_lemma == norm else [norm, auto_lemma]
         ph = ",".join("?" for _ in cands)
@@ -837,10 +992,12 @@ class VocabStorage:
         summary: str,
         academic_note: str,
         extra_examples: list[tuple[str, str]],
+        lang_pair: str = "en>zh-CN",
     ) -> None:
         q_norm = normalize_key(query)
         if not q_norm or not (definitions or summary):
             return
+        cache_key = q_norm if lang_pair == "en>zh-CN" else f"{lang_pair}::{q_norm}"
         now = _now_iso()
         with self._connect() as conn:
             conn.execute(
@@ -862,7 +1019,7 @@ class VocabStorage:
                     updated_at=excluded.updated_at
                 """,
                 (
-                    q_norm,
+                    cache_key,
                     headword or query,
                     lemma or lemmatize_word(q_norm),
                     phonetic_us or "",

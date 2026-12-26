@@ -7,7 +7,8 @@ from __future__ import annotations
 import sys
 import threading
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QPlainTextEdit,
     QPushButton,
     QSpinBox,
     QTabWidget,
@@ -25,11 +27,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from lumenword.config import AppConfig, LLM_PRESETS
+from lumenword.config import APP_VERSION, AppConfig, LLM_PRESETS, PROMPT_PRESETS
+from lumenword.i18n import (
+    UI_LANGUAGES,
+    get_source_languages,
+    get_target_languages,
+    tr,
+)
 from lumenword.styles import get_palette
 from lumenword.translator import TranslationService
 from lumenword.ui.glass import apply_acrylic_glass, update_rounded_region
 from lumenword.ui.icons import draw_icon
+from lumenword.updater import check_github_release
 from lumenword.win_hooks import list_visible_app_processes
 
 DETAIL_PRESETS: dict[str, dict[str, object]] = {
@@ -67,6 +76,7 @@ class SettingsDialog(QDialog):
     open_import_requested = Signal()
     _models_fetched = Signal(bool, list, str)
     _test_result = Signal(bool, str)
+    _update_checked = Signal(str, str, str, str)
 
     def __init__(
         self,
@@ -78,15 +88,17 @@ class SettingsDialog(QDialog):
         self.config = config
         self.translator = translator
         self._fetched_models: list[str] = list(config.llm_cached_models or [])
+        self._release_url: str = ""
 
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.resize(630, 560)
+        self.resize(650, 620)
 
         self._build_ui()
         self._load_values()
         self._models_fetched.connect(self._on_models_fetched)
         self._test_result.connect(self._on_test_result)
+        self._update_checked.connect(self._on_update_checked)
 
     def showEvent(self, event) -> None:  # type: ignore[override]
         super().showEvent(event)
@@ -119,9 +131,10 @@ class SettingsDialog(QDialog):
         root.setContentsMargins(20, 15, 20, 18)
         root.setSpacing(12)
 
+        ul = self.config.ui_lang
         # Frameless header
         hdr = QHBoxLayout()
-        title = QLabel("偏好设置")
+        title = QLabel(tr("set_title", ul))
         title.setStyleSheet("font-size: 15.5px; font-weight: 700; letter-spacing: -0.3px;")
         hdr.addWidget(title)
         hdr.addStretch(1)
@@ -135,19 +148,19 @@ class SettingsDialog(QDialog):
         root.addLayout(hdr)
 
         tabs = QTabWidget()
-        tabs.addTab(self._build_general_tab(), "常规与外观")
-        tabs.addTab(self._build_popup_detail_tab(), "划词卡片与词库")
-        tabs.addTab(self._build_llm_tab(), "AI 模型与接口")
-        tabs.addTab(self._build_blacklist_tab(), "防误触黑名单")
+        tabs.addTab(self._build_general_tab(), tr("set_tab_general", ul))
+        tabs.addTab(self._build_popup_detail_tab(), tr("set_tab_popup", ul))
+        tabs.addTab(self._build_llm_tab(), tr("set_tab_llm", ul))
+        tabs.addTab(self._build_blacklist_tab(), tr("set_tab_blacklist", ul))
         root.addWidget(tabs, 1)
 
         footer = QHBoxLayout()
         footer.addStretch(1)
-        cancel_btn = QPushButton("取消")
+        cancel_btn = QPushButton(tr("cancel", ul))
         cancel_btn.clicked.connect(self.reject)
         footer.addWidget(cancel_btn)
 
-        save_btn = QPushButton("保存并应用")
+        save_btn = QPushButton(tr("save_apply", ul))
         save_btn.setObjectName("PrimaryButton")
         save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         save_btn.clicked.connect(self._save_and_close)
@@ -155,44 +168,113 @@ class SettingsDialog(QDialog):
         root.addLayout(footer)
 
     def _build_general_tab(self) -> QWidget:
+        ul = self.config.ui_lang
         w = QWidget()
         form = QFormLayout(w)
-        form.setSpacing(13)
+        form.setSpacing(12)
         form.setContentsMargins(8, 10, 8, 8)
 
-        self.enabled_chk = QCheckBox("开启全局划词翻译监听")
-        form.addRow("监听状态", self.enabled_chk)
+        self.ui_lang_combo = QComboBox()
+        for code, label in UI_LANGUAGES:
+            self.ui_lang_combo.addItem(label, code)
+        form.addRow(tr("set_ui_lang", ul), self.ui_lang_combo)
+
+        self.enabled_chk = QCheckBox(tr("set_enabled_chk", ul))
+        form.addRow(tr("set_enabled_row", ul), self.enabled_chk)
 
         self.trigger_combo = QComboBox()
-        self.trigger_combo.addItem("划词后浮现迷你图标（推荐，防误触）", "icon")
-        self.trigger_combo.addItem("划词后直接弹出翻译卡片", "direct")
-        self.trigger_combo.addItem("仅通过快捷键触发（零打扰）", "hotkey")
-        form.addRow("触发方式", self.trigger_combo)
+        self.trigger_combo.addItem(tr("tray_mode_icon", ul), "icon")
+        self.trigger_combo.addItem(tr("tray_mode_direct", ul), "direct")
+        self.trigger_combo.addItem(tr("tray_mode_hotkey", ul), "hotkey")
+        form.addRow(tr("set_trigger_row", ul), self.trigger_combo)
 
-        self.hover_chk = QCheckBox("鼠标悬停在迷你图标上自动展开卡片")
-        form.addRow("悬停展开", self.hover_chk)
+        self.hover_chk = QCheckBox(tr("set_hover_chk", ul))
+        form.addRow(tr("set_hover_row", ul), self.hover_chk)
 
+        hk_row = QHBoxLayout()
+        hk_row.setSpacing(8)
         self.hotkey_edit = QLineEdit()
-        self.hotkey_edit.setPlaceholderText("例如 <alt>+q 或 <ctrl>+<alt>+d")
-        form.addRow("全局快捷键", self.hotkey_edit)
+        self.hotkey_edit.setPlaceholderText("<alt>+q")
+        hk_row.addWidget(self.hotkey_edit, 1)
+
+        ocr_lbl = QLabel(tr("ocr_hotkey_row", ul))
+        ocr_lbl.setObjectName("MutedLabel")
+        hk_row.addWidget(ocr_lbl)
+
+        self.ocr_hotkey_edit = QLineEdit()
+        self.ocr_hotkey_edit.setPlaceholderText("<alt>+s")
+        hk_row.addWidget(self.ocr_hotkey_edit, 1)
+        form.addRow(tr("set_hotkey_row", ul), hk_row)
 
         self.theme_combo = QComboBox()
-        self.theme_combo.addItem("静谧瓷白（浅色毛玻璃）", "light")
-        self.theme_combo.addItem("深空石墨（暗色毛玻璃）", "dark")
-        form.addRow("配色主题", self.theme_combo)
+        self.theme_combo.addItem(tr("set_theme_light", ul), "light")
+        self.theme_combo.addItem(tr("set_theme_dark", ul), "dark")
+        form.addRow(tr("set_theme_row", ul), self.theme_combo)
 
-        self.glass_chk = QCheckBox("开启左侧边栏与悬浮卡片毛玻璃质感")
-        form.addRow("毛玻璃效果", self.glass_chk)
+        self.glass_chk = QCheckBox(tr("set_glass_chk", ul))
+        form.addRow(tr("set_glass_row", ul), self.glass_chk)
 
-        self.ignore_non_en_chk = QCheckBox("划词时自动忽略纯中文或纯数字内容（快捷键不受限制）")
-        form.addRow("智能过滤", self.ignore_non_en_chk)
+        lang_row = QHBoxLayout()
+        lang_row.setSpacing(8)
+        self.source_lang_combo = QComboBox()
+        for code, label in get_source_languages(ul):
+            self.source_lang_combo.addItem(label, code)
+        lang_row.addWidget(self.source_lang_combo, 1)
 
-        self.auto_source_chk = QCheckBox("未固定文献时，自动记录当前阅读软件的窗口标题")
-        form.addRow("文献来源", self.auto_source_chk)
+        arrow_lbl = QLabel("→")
+        arrow_lbl.setObjectName("MutedLabel")
+        lang_row.addWidget(arrow_lbl)
+
+        self.target_lang_combo = QComboBox()
+        for code, label in get_target_languages(ul):
+            self.target_lang_combo.addItem(label, code)
+        lang_row.addWidget(self.target_lang_combo, 1)
+        form.addRow(tr("set_trans_lang_row", ul), lang_row)
+
+        self.ignore_non_en_chk = QCheckBox(tr("set_filter_chk", ul))
+        form.addRow(tr("set_filter_row", ul), self.ignore_non_en_chk)
+
+        self.auto_source_chk = QCheckBox(tr("set_source_chk", ul))
+        form.addRow(tr("set_source_row", ul), self.auto_source_chk)
+
+        # GitHub Release Version & Update Checker
+        upd_box = QVBoxLayout()
+        upd_box.setSpacing(5)
+        upd_row = QHBoxLayout()
+        upd_row.setSpacing(6)
+
+        ver_badge = QLabel(f"v{APP_VERSION}")
+        ver_badge.setObjectName("ModelBadge")
+        upd_row.addWidget(ver_badge)
+
+        self.github_repo_edit = QLineEdit()
+        self.github_repo_edit.setPlaceholderText(tr("set_repo_ph", ul))
+        upd_row.addWidget(self.github_repo_edit, 1)
+
+        self.check_upd_btn = QPushButton(tr("set_check_update", ul))
+        self.check_upd_btn.setObjectName("SmallChip")
+        self.check_upd_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.check_upd_btn.clicked.connect(self._check_updates)
+        upd_row.addWidget(self.check_upd_btn)
+
+        self.open_rel_btn = QPushButton(tr("set_open_release", ul))
+        self.open_rel_btn.setObjectName("PrimaryButton")
+        self.open_rel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_rel_btn.clicked.connect(self._open_release_url)
+        self.open_rel_btn.hide()
+        upd_row.addWidget(self.open_rel_btn)
+
+        upd_box.addLayout(upd_row)
+        self.update_status_lbl = QLabel("")
+        self.update_status_lbl.setObjectName("MutedLabel")
+        self.update_status_lbl.hide()
+        upd_box.addWidget(self.update_status_lbl)
+        form.addRow(tr("set_update_row", ul), upd_box)
 
         return w
 
     def _build_popup_detail_tab(self) -> QWidget:
+        ul = self.config.ui_lang
         p = get_palette(self.config.theme)
         w = QWidget()
         layout = QVBoxLayout(w)
@@ -203,23 +285,23 @@ class SettingsDialog(QDialog):
         form.setSpacing(11)
 
         self.detail_preset_combo = QComboBox()
-        self.detail_preset_combo.addItem("极简模式 — 仅显示单词、音标与核心释义（不遮挡文献）", "minimal")
-        self.detail_preset_combo.addItem("标准模式 — 释义与遇词提示，例句折叠一键展开（推荐）", "standard")
-        self.detail_preset_combo.addItem("完整学术 — 默认展开自动抓句、AI 句中释义与文献栏", "detailed")
-        self.detail_preset_combo.addItem("自定义 — 按下方勾选项自由组合", "custom")
+        self.detail_preset_combo.addItem(tr("set_detail_minimal", ul), "minimal")
+        self.detail_preset_combo.addItem(tr("set_detail_standard", ul), "standard")
+        self.detail_preset_combo.addItem(tr("set_detail_detailed", ul), "detailed")
+        self.detail_preset_combo.addItem(tr("set_detail_custom", ul), "custom")
         self.detail_preset_combo.currentIndexChanged.connect(self._on_detail_preset_changed)
-        form.addRow("显示详细度", self.detail_preset_combo)
+        form.addRow(tr("set_detail_row", ul), self.detail_preset_combo)
 
         self.font_scale_combo = QComboBox()
-        self.font_scale_combo.addItem("紧凑（适合小屏/密集阅读）", "compact")
-        self.font_scale_combo.addItem("标准（默认）", "normal")
-        self.font_scale_combo.addItem("舒适（大字号更护眼）", "comfortable")
-        form.addRow("卡片字号", self.font_scale_combo)
+        self.font_scale_combo.addItem(tr("set_font_compact", ul), "compact")
+        self.font_scale_combo.addItem(tr("set_font_normal", ul), "normal")
+        self.font_scale_combo.addItem(tr("set_font_comfortable", ul), "comfortable")
+        form.addRow(tr("set_font_row", ul), self.font_scale_combo)
 
         self.max_defs_spin = QSpinBox()
         self.max_defs_spin.setRange(1, 8)
         self.max_defs_spin.valueChanged.connect(self._mark_detail_custom)
-        form.addRow("最多释义条数", self.max_defs_spin)
+        form.addRow(tr("set_max_defs_row", ul), self.max_defs_spin)
 
         toggles_box = QWidget()
         toggles_box.setObjectName("SubtleBox")
@@ -227,11 +309,11 @@ class SettingsDialog(QDialog):
         tl.setContentsMargins(12, 10, 12, 10)
         tl.setSpacing(7)
 
-        self.chk_show_phonetics = QCheckBox("显示美/英音标与点击发音按钮")
-        self.chk_show_lemma = QCheckBox("显示词形还原徽章（如 inhibited → inhibit）")
-        self.chk_show_academic = QCheckBox("显示专业/学术语境释义条")
-        self.chk_show_examples = QCheckBox("默认展开例句、译文与 AI 句中释义编辑区（关闭时卡片更精简，可随时点开）")
-        self.chk_show_source = QCheckBox("展开例句区时显示来源文献与固定按钮")
+        self.chk_show_phonetics = QCheckBox(tr("set_mod_phonetics", ul))
+        self.chk_show_lemma = QCheckBox(tr("set_mod_lemma", ul))
+        self.chk_show_academic = QCheckBox(tr("set_mod_academic", ul))
+        self.chk_show_examples = QCheckBox(tr("set_mod_examples", ul))
+        self.chk_show_source = QCheckBox(tr("set_mod_source", ul))
 
         for chk in (
             self.chk_show_phonetics,
@@ -243,20 +325,20 @@ class SettingsDialog(QDialog):
             chk.clicked.connect(self._mark_detail_custom)
             tl.addWidget(chk)
 
-        form.addRow("自定义模块", toggles_box)
+        form.addRow(tr("set_modules_row", ul), toggles_box)
 
         # Local dictionary speed boost section
         local_row = QHBoxLayout()
-        self.chk_prefer_local = QCheckBox("优先查询本地单词本与已导入词库（< 2ms 零网络延迟秒出）")
+        self.chk_prefer_local = QCheckBox(tr("set_local_chk", ul))
         local_row.addWidget(self.chk_prefer_local, 1)
 
-        import_btn = QPushButton("管理 / 导入词库")
+        import_btn = QPushButton(tr("set_manage_dict", ul))
         import_btn.setObjectName("SmallChip")
         import_btn.setIcon(draw_icon("upload", p["icon"], 12))
         import_btn.setIconSize(QSize(12, 12))
         import_btn.clicked.connect(self._open_import)
         local_row.addWidget(import_btn)
-        form.addRow("查词加速", local_row)
+        form.addRow(tr("set_local_row", ul), local_row)
 
         layout.addLayout(form)
         layout.addStretch(1)
@@ -287,15 +369,14 @@ class SettingsDialog(QDialog):
         self.open_import_requested.emit()
 
     def _build_llm_tab(self) -> QWidget:
+        ul = self.config.ui_lang
         p = get_palette(self.config.theme)
         w = QWidget()
         layout = QVBoxLayout(w)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(11)
 
-        hint = QLabel(
-            "填入 Base URL 与 API Key 后，点击「连接并获取模型」即可自动拉取该账号下全部可用模型并自由选择。"
-        )
+        hint = QLabel(tr("set_llm_hint", ul))
         hint.setWordWrap(True)
         hint.setObjectName("MutedLabel")
         layout.addWidget(hint)
@@ -303,17 +384,17 @@ class SettingsDialog(QDialog):
         form = QFormLayout()
         form.setSpacing(10)
 
-        self.use_llm_chk = QCheckBox("启用 AI 学术增强（在悬浮卡片显示 AI 按钮并用于句中释义）")
-        form.addRow("功能开关", self.use_llm_chk)
+        self.use_llm_chk = QCheckBox(tr("set_llm_chk", ul))
+        form.addRow(tr("set_llm_switch", ul), self.use_llm_chk)
 
-        self.auto_enrich_chk = QCheckBox("每次划词自动并发请求 AI 学术语境解析")
-        form.addRow("自动增强", self.auto_enrich_chk)
+        self.auto_enrich_chk = QCheckBox(tr("set_llm_auto_chk", ul))
+        form.addRow(tr("set_llm_auto_row", ul), self.auto_enrich_chk)
 
         self.provider_combo = QComboBox()
         for key, meta in LLM_PRESETS.items():
             self.provider_combo.addItem(meta["label"], key)
         self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
-        form.addRow("服务预设", self.provider_combo)
+        form.addRow(tr("set_llm_preset", ul), self.provider_combo)
 
         self.base_url_edit = QLineEdit()
         self.base_url_edit.setPlaceholderText("https://api.deepseek.com/v1")
@@ -323,10 +404,10 @@ class SettingsDialog(QDialog):
         key_row.setSpacing(6)
         self.api_key_edit = QLineEdit()
         self.api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.api_key_edit.setPlaceholderText("输入 sk-... API Key")
+        self.api_key_edit.setPlaceholderText("sk-...")
         key_row.addWidget(self.api_key_edit, 1)
 
-        self.show_key_btn = QPushButton("显示")
+        self.show_key_btn = QPushButton(tr("show", ul))
         self.show_key_btn.setCheckable(True)
         self.show_key_btn.setFixedWidth(54)
         self.show_key_btn.toggled.connect(
@@ -336,7 +417,7 @@ class SettingsDialog(QDialog):
         )
         key_row.addWidget(self.show_key_btn)
 
-        self.fetch_models_btn = QPushButton("连接并获取模型")
+        self.fetch_models_btn = QPushButton(tr("set_llm_fetch", ul))
         self.fetch_models_btn.setObjectName("PrimaryButton")
         self.fetch_models_btn.setIcon(draw_icon("link", p["cta_fg"], 13))
         self.fetch_models_btn.setIconSize(QSize(13, 13))
@@ -350,18 +431,52 @@ class SettingsDialog(QDialog):
         self.model_combo = QComboBox()
         self.model_combo.setEditable(True)
         self.model_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.model_combo.lineEdit().setPlaceholderText("连接后从列表选择，或输入关键词过滤…")
+        self.model_combo.lineEdit().setPlaceholderText("Model ID…")
         self.model_combo.setMaxVisibleItems(14)
         model_row.addWidget(self.model_combo, 1)
 
-        self.model_count_badge = QLabel("待拉取")
+        self.model_count_badge = QLabel("—")
         self.model_count_badge.setObjectName("ModelBadge")
         model_row.addWidget(self.model_count_badge)
-        form.addRow("选择模型", model_row)
+        form.addRow(tr("set_llm_model", ul), model_row)
 
         self.domain_edit = QLineEdit()
-        self.domain_edit.setPlaceholderText("例如：生物医学与单细胞测序 / 人工智能论文")
-        form.addRow("学科偏好", self.domain_edit)
+        self.domain_edit.setPlaceholderText("e.g. Biomedical / Machine Learning")
+        form.addRow(tr("set_llm_domain", ul), self.domain_edit)
+
+        # Custom AI Prompt Preset & Instructions
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(6)
+        self.prompt_preset_combo = QComboBox()
+        for pkey, pmeta in PROMPT_PRESETS.items():
+            plbl = pmeta["label_en"] if ul == "en" else pmeta["label_zh"]
+            self.prompt_preset_combo.addItem(plbl, pkey)
+        self.prompt_preset_combo.currentIndexChanged.connect(self._on_prompt_preset_changed)
+        preset_row.addWidget(self.prompt_preset_combo, 1)
+
+        reset_prompt_btn = QPushButton(tr("set_prompt_reset", ul))
+        reset_prompt_btn.setObjectName("SmallChip")
+        reset_prompt_btn.clicked.connect(self._reset_custom_prompts)
+        preset_row.addWidget(reset_prompt_btn)
+        form.addRow(tr("set_prompt_preset", ul), preset_row)
+
+        self.word_prompt_edit = QPlainTextEdit()
+        self.word_prompt_edit.setFixedHeight(44)
+        self.word_prompt_edit.setPlaceholderText(
+            "Optional extra guidance for word lookup & context meaning…"
+            if ul == "en"
+            else "可选：自定义查词与句中释义补充要求（留空则使用上方模板）"
+        )
+        form.addRow(tr("set_prompt_word", ul), self.word_prompt_edit)
+
+        self.polish_prompt_edit = QPlainTextEdit()
+        self.polish_prompt_edit.setFixedHeight(44)
+        self.polish_prompt_edit.setPlaceholderText(
+            "Optional style guidance for Grammar Breakdown & Academic Polish…"
+            if ul == "en"
+            else "可选：自定义长难句拆解与学术润色风格要求"
+        )
+        form.addRow(tr("set_prompt_polish", ul), self.polish_prompt_edit)
 
         layout.addLayout(form)
 
@@ -371,14 +486,14 @@ class SettingsDialog(QDialog):
         sc.setContentsMargins(11, 8, 11, 8)
         sc.setSpacing(10)
 
-        self.test_btn = QPushButton("测试所选模型对话")
+        self.test_btn = QPushButton(tr("set_llm_test", ul))
         self.test_btn.setIcon(draw_icon("play", p["icon"], 12))
         self.test_btn.setIconSize(QSize(12, 12))
         self.test_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.test_btn.clicked.connect(self._test_llm)
         sc.addWidget(self.test_btn)
 
-        self.test_status_lbl = QLabel("输入 API Key 后点击「连接并获取模型」即可浏览可用模型")
+        self.test_status_lbl = QLabel(tr("set_llm_hint", ul))
         self.test_status_lbl.setObjectName("MutedLabel")
         self.test_status_lbl.setWordWrap(True)
         sc.addWidget(self.test_status_lbl, 1)
@@ -388,12 +503,13 @@ class SettingsDialog(QDialog):
         return w
 
     def _build_blacklist_tab(self) -> QWidget:
+        ul = self.config.ui_lang
         w = QWidget()
         layout = QVBoxLayout(w)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(10)
 
-        tip = QLabel("在以下程序窗口内鼠标划词时将自动静默，避免写代码或聊天时误触（快捷键仍可手动查词）：")
+        tip = QLabel(tr("set_bl_tip", ul))
         tip.setWordWrap(True)
         tip.setObjectName("MutedLabel")
         layout.addWidget(tip)
@@ -406,25 +522,25 @@ class SettingsDialog(QDialog):
         self._refresh_running_apps()
         pick_row.addWidget(self.running_combo, 1)
 
-        add_running_btn = QPushButton("添加选中程序")
+        add_running_btn = QPushButton(tr("set_bl_add_running", ul))
         add_running_btn.clicked.connect(self._add_running_to_blacklist)
         pick_row.addWidget(add_running_btn)
 
-        refresh_btn = QPushButton("刷新")
+        refresh_btn = QPushButton(tr("refresh", ul))
         refresh_btn.clicked.connect(self._refresh_running_apps)
         pick_row.addWidget(refresh_btn)
         layout.addLayout(pick_row)
 
         manual_row = QHBoxLayout()
         self.bl_input = QLineEdit()
-        self.bl_input.setPlaceholderText("手动输入进程名，如 wechat.exe")
+        self.bl_input.setPlaceholderText(tr("set_bl_manual_ph", ul))
         manual_row.addWidget(self.bl_input, 1)
 
-        add_manual_btn = QPushButton("添加")
+        add_manual_btn = QPushButton(tr("add", ul))
         add_manual_btn.clicked.connect(self._add_manual_blacklist)
         manual_row.addWidget(add_manual_btn)
 
-        remove_btn = QPushButton("移除选中")
+        remove_btn = QPushButton(tr("remove", ul))
         remove_btn.setObjectName("DangerButton")
         remove_btn.clicked.connect(self._remove_blacklist_item)
         manual_row.addWidget(remove_btn)
@@ -456,16 +572,24 @@ class SettingsDialog(QDialog):
             self.model_count_badge.setText("预设/手动")
 
     def _load_values(self) -> None:
+        ul_idx = self.ui_lang_combo.findData(self.config.ui_lang)
+        self.ui_lang_combo.setCurrentIndex(ul_idx if ul_idx >= 0 else 0)
         self.enabled_chk.setChecked(self.config.enabled)
         t_idx = self.trigger_combo.findData(self.config.trigger_mode)
         if t_idx >= 0:
             self.trigger_combo.setCurrentIndex(t_idx)
         self.hover_chk.setChecked(self.config.hover_to_expand)
         self.hotkey_edit.setText(self.config.hotkey)
+        self.ocr_hotkey_edit.setText(self.config.ocr_hotkey)
+        self.github_repo_edit.setText(self.config.github_repo)
         th_idx = self.theme_combo.findData(self.config.theme)
         if th_idx >= 0:
             self.theme_combo.setCurrentIndex(th_idx)
         self.glass_chk.setChecked(self.config.enable_glass)
+        sl_idx = self.source_lang_combo.findData(self.config.source_lang)
+        self.source_lang_combo.setCurrentIndex(sl_idx if sl_idx >= 0 else 0)
+        tl_idx = self.target_lang_combo.findData(self.config.target_lang)
+        self.target_lang_combo.setCurrentIndex(tl_idx if tl_idx >= 0 else 0)
         self.ignore_non_en_chk.setChecked(self.config.ignore_non_english)
         self.auto_source_chk.setChecked(self.config.auto_record_source)
 
@@ -501,6 +625,13 @@ class SettingsDialog(QDialog):
         self.base_url_edit.setText(self.config.llm_base_url)
         self.api_key_edit.setText(self.config.llm_api_key)
         self.domain_edit.setText(self.config.llm_domain_hint)
+
+        self.prompt_preset_combo.blockSignals(True)
+        pr_idx = self.prompt_preset_combo.findData(self.config.llm_prompt_preset)
+        self.prompt_preset_combo.setCurrentIndex(pr_idx if pr_idx >= 0 else 0)
+        self.prompt_preset_combo.blockSignals(False)
+        self.word_prompt_edit.setPlainText(self.config.llm_custom_word_prompt)
+        self.polish_prompt_edit.setPlainText(self.config.llm_custom_polish_prompt)
 
         initial_models = list(self._fetched_models)
         preset = LLM_PRESETS.get(self.config.llm_provider)
@@ -575,6 +706,50 @@ class SettingsDialog(QDialog):
         self.test_btn.setEnabled(True)
         self.test_status_lbl.setText(("✓ " if ok else "✕ ") + msg)
 
+    def _on_prompt_preset_changed(self) -> None:
+        key = self.prompt_preset_combo.currentData() or "general"
+        meta = PROMPT_PRESETS.get(key)
+        if meta and key != "custom":
+            if not self.word_prompt_edit.toPlainText().strip():
+                self.word_prompt_edit.setPlaceholderText(meta.get("word_hint") or "")
+            if not self.polish_prompt_edit.toPlainText().strip():
+                self.polish_prompt_edit.setPlaceholderText(meta.get("polish_hint") or "")
+
+    def _reset_custom_prompts(self) -> None:
+        idx = self.prompt_preset_combo.findData("general")
+        if idx >= 0:
+            self.prompt_preset_combo.setCurrentIndex(idx)
+        self.word_prompt_edit.clear()
+        self.polish_prompt_edit.clear()
+
+    def _check_updates(self) -> None:
+        repo = self.github_repo_edit.text().strip()
+        ul = self.config.ui_lang
+        self.check_upd_btn.setEnabled(False)
+        self.check_upd_btn.setText(tr("set_checking", ul))
+        self.open_rel_btn.hide()
+        self.update_status_lbl.setText(tr("set_checking", ul))
+        self.update_status_lbl.show()
+
+        def _worker() -> None:
+            status, tag, url, msg = check_github_release(repo, APP_VERSION, ui_lang=ul)
+            self._update_checked.emit(status, tag, url, msg)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_update_checked(self, status: str, _tag: str, url: str, msg: str) -> None:
+        ul = self.config.ui_lang
+        self.check_upd_btn.setEnabled(True)
+        self.check_upd_btn.setText(tr("set_check_update", ul))
+        self.update_status_lbl.setText(msg)
+        self.update_status_lbl.show()
+        self._release_url = url
+        self.open_rel_btn.setVisible(status == "update_available" and bool(url))
+
+    def _open_release_url(self) -> None:
+        if self._release_url:
+            QDesktopServices.openUrl(QUrl(self._release_url))
+
     def _refresh_running_apps(self) -> None:
         self.running_combo.clear()
         procs = list_visible_app_processes()
@@ -608,12 +783,17 @@ class SettingsDialog(QDialog):
             self.bl_list.takeItem(row)
 
     def _save_and_close(self) -> None:
+        self.config.ui_lang = self.ui_lang_combo.currentData() or "zh"
         self.config.enabled = self.enabled_chk.isChecked()
         self.config.trigger_mode = self.trigger_combo.currentData() or "icon"
         self.config.hover_to_expand = self.hover_chk.isChecked()
         self.config.hotkey = self.hotkey_edit.text().strip() or "<alt>+q"
+        self.config.ocr_hotkey = self.ocr_hotkey_edit.text().strip() or "<alt>+s"
+        self.config.github_repo = self.github_repo_edit.text().strip()
         self.config.theme = self.theme_combo.currentData() or "light"
         self.config.enable_glass = self.glass_chk.isChecked()
+        self.config.source_lang = self.source_lang_combo.currentData() or "auto"
+        self.config.target_lang = self.target_lang_combo.currentData() or "zh-CN"
         self.config.ignore_non_english = self.ignore_non_en_chk.isChecked()
         self.config.auto_record_source = self.auto_source_chk.isChecked()
 
@@ -635,6 +815,9 @@ class SettingsDialog(QDialog):
         self.config.llm_model = self.model_combo.currentText().strip()
         self.config.llm_cached_models = list(self._fetched_models)
         self.config.llm_domain_hint = self.domain_edit.text().strip()
+        self.config.llm_prompt_preset = self.prompt_preset_combo.currentData() or "general"
+        self.config.llm_custom_word_prompt = self.word_prompt_edit.toPlainText().strip()
+        self.config.llm_custom_polish_prompt = self.polish_prompt_edit.toPlainText().strip()
 
         self.config.blacklist = [
             self.bl_list.item(i).text().strip().lower()

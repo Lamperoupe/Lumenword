@@ -412,6 +412,14 @@ def build_app_stylesheet(theme: str = "light", glass: bool = True) -> str:
         font-weight: 600;
     }}
 
+    QScrollArea#AcademicScroll {{
+        background-color: {p['accent_soft']};
+        border: 1px solid {p['accent_soft_border']};
+        border-radius: 8px;
+    }}
+    QScrollArea#AcademicScroll QWidget {{
+        background: transparent;
+    }}
     QLabel#AcademicBox {{
         background-color: {p['accent_soft']};
         color: {p['accent_text']};
@@ -419,6 +427,11 @@ def build_app_stylesheet(theme: str = "light", glass: bool = True) -> str:
         border-radius: 8px;
         padding: 7px 11px;
         font-size: 12.5px;
+    }}
+    QScrollArea#AcademicScroll QLabel#AcademicBox {{
+        background: transparent;
+        border: none;
+        padding: 0px;
     }}
 
     QPushButton {{
@@ -613,6 +626,27 @@ def build_app_stylesheet(theme: str = "light", glass: bool = True) -> str:
     }}
     QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus {{
         border: 1.5px solid {p['accent']};
+    }}
+
+    QComboBox#LangMiniCombo {{
+        background-color: {p['subtle']};
+        color: {p['text_secondary']};
+        border: 1px solid {p['border']};
+        border-radius: 7px;
+        padding: 1px 6px 1px 8px;
+        font-size: 11.5px;
+        font-weight: 500;
+        min-height: 22px;
+        max-height: 24px;
+    }}
+    QComboBox#LangMiniCombo:hover {{
+        background-color: {p['hover']};
+        color: {p['text']};
+        border-color: {p['border_strong']};
+    }}
+    QComboBox#LangMiniCombo::drop-down {{
+        border: none;
+        width: 16px;
     }}
 
     QComboBox::drop-down {{

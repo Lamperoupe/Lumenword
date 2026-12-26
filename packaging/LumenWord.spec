@@ -120,8 +120,8 @@ if is_mac:
         bundle_identifier="com.lumenword.desktop",
         info_plist={
             "CFBundleDisplayName": "LumenWord",
-            "CFBundleShortVersionString": "1.1.0",
-            "CFBundleVersion": "1.1.0",
+            "CFBundleShortVersionString": "1.2.0",
+            "CFBundleVersion": "1.2.0",
             "NSHighResolutionCapable": True,
             "LSUIElement": False,
             "NSAppleEventsUsageDescription": "LumenWord 需要辅助功能与系统事件权限以捕获划选单词和阅读文献标题。",

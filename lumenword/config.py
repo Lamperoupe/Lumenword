@@ -9,6 +9,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+APP_VERSION = "1.2.0"
+
 
 def get_data_dir() -> Path:
     """Return persistent data directory for database and settings (Windows & macOS)."""
@@ -47,14 +49,20 @@ DEFAULT_BLACKLIST = (
 
 @dataclass
 class AppConfig:
+    # Translation / Language settings
+    ui_lang: str = "zh"  # "zh" | "en"
+    source_lang: str = "auto"
+    target_lang: str = "zh-CN"
+
     # Trigger settings
     enabled: bool = True
     trigger_mode: str = "icon"  # "icon" | "direct" | "hotkey"
     hover_to_expand: bool = True
     hotkey: str = "<alt>+q"
+    ocr_hotkey: str = "<alt>+s"
     ignore_non_english: bool = True
     min_word_length: int = 2
-    max_text_length: int = 180
+    max_text_length: int = 2000
 
     # UI & Theme
     theme: str = "light"  # "light" | "dark"
@@ -89,6 +97,10 @@ class AppConfig:
     llm_model: str = "deepseek-chat"
     llm_cached_models: list[str] = field(default_factory=list)
     llm_domain_hint: str = "科研文献 / 学术论文"
+    llm_prompt_preset: str = "general"  # "general" | "biomedical" | "cs_ai" | "humanities" | "custom"
+    llm_custom_word_prompt: str = ""
+    llm_custom_polish_prompt: str = ""
+    github_repo: str = ""
 
     # Vocabulary book preferences
     vocab_mask_meanings: bool = False
@@ -120,6 +132,91 @@ class AppConfig:
             json.dumps(asdict(self), ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
+
+
+SUPPORTED_SOURCE_LANGUAGES: list[tuple[str, str]] = [
+    ("auto", "自动识别"),
+    ("en", "英语"),
+    ("zh-CN", "简体中文"),
+    ("zh-TW", "繁體中文"),
+    ("ja", "日语"),
+    ("ko", "韩语"),
+    ("fr", "法语"),
+    ("de", "德语"),
+    ("es", "西班牙语"),
+    ("ru", "俄语"),
+]
+
+SUPPORTED_TARGET_LANGUAGES: list[tuple[str, str]] = [
+    ("zh-CN", "简体中文"),
+    ("en", "英语"),
+    ("zh-TW", "繁體中文"),
+    ("ja", "日语"),
+    ("ko", "韩语"),
+    ("fr", "法语"),
+    ("de", "德语"),
+    ("es", "西班牙语"),
+    ("ru", "俄语"),
+]
+
+LANG_SHORT_LABELS: dict[str, str] = {
+    "auto": "自动",
+    "en": "英",
+    "zh-CN": "简中",
+    "zh-TW": "繁中",
+    "ja": "日",
+    "ko": "韩",
+    "fr": "法",
+    "de": "德",
+    "es": "西",
+    "ru": "俄",
+}
+
+LANG_PROMPT_NAMES: dict[str, str] = {
+    "en": "英语",
+    "zh-CN": "简体中文",
+    "zh-TW": "繁体中文",
+    "ja": "日语",
+    "ko": "韩语",
+    "fr": "法语",
+    "de": "德语",
+    "es": "西班牙语",
+    "ru": "俄语",
+}
+
+
+PROMPT_PRESETS: dict[str, dict[str, str]] = {
+    "general": {
+        "label_zh": "通用学术论文（默认）",
+        "label_en": "General Academic (Default)",
+        "word_hint": "注重学术论文中的高频精准义项，区分日常口语义与科研书面义。",
+        "polish_hint": "保持客观严谨的学术表达，去除冗余修饰，增强逻辑连贯性。",
+    },
+    "biomedical": {
+        "label_zh": "生物医学与生命科学",
+        "label_en": "Biomedical & Life Sciences",
+        "word_hint": "优先解释分子生物学、基因调控、单细胞测序、临床医学与实验统计语境下的专业含义。",
+        "polish_hint": "采用 Nature/Cell/Science 生物医学期刊的精炼写法，精准保留实验条件与因果表述。",
+    },
+    "cs_ai": {
+        "label_zh": "计算机科学与人工智能",
+        "label_en": "Computer Science & AI",
+        "word_hint": "优先解释机器学习、深度学习、因果推断、算法与系统架构中的术语含义。",
+        "polish_hint": "采用 ICML/NeurIPS/ICLR 顶会论文风格，强调方法论清晰度与定量严谨性。",
+    },
+    "humanities": {
+        "label_zh": "人文社科与经管法学",
+        "label_en": "Humanities, Social & Legal",
+        "word_hint": "注重理论概念、历史/社会语境与细微语义差别，给出恰当的学术译名。",
+        "polish_hint": "保持论证流畅、措辞典雅准确，避免过度技术化或生硬直译。",
+    },
+    "custom": {
+        "label_zh": "自定义提示词",
+        "label_en": "Custom Prompt",
+        "word_hint": "",
+        "polish_hint": "",
+    },
+}
 
 
 LLM_PRESETS: dict[str, dict[str, str]] = {

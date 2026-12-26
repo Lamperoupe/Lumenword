@@ -149,6 +149,34 @@ def draw_icon(name: str, color: str = "#18181B", size: int = 16) -> QIcon:
         p.drawPolyline([QPointF(6.5, 9.5), QPointF(12, 15), QPointF(17.5, 9.5)])
     elif name == "chevron_up":
         p.drawPolyline([QPointF(6.5, 14.5), QPointF(12, 9), QPointF(17.5, 14.5)])
+    elif name == "globe":
+        p.drawEllipse(QRectF(4, 4, 16, 16))
+        p.drawEllipse(QRectF(8.2, 4, 7.6, 16))
+        p.drawLine(QPointF(4.4, 12), QPointF(19.6, 12))
+    elif name == "swap":
+        p.drawLine(QPointF(5, 9), QPointF(19, 9))
+        p.drawPolyline([QPointF(15.5, 5.5), QPointF(19, 9), QPointF(15.5, 12.5)])
+        p.drawLine(QPointF(19, 15.5), QPointF(5, 15.5))
+        p.drawPolyline([QPointF(8.5, 12), QPointF(5, 15.5), QPointF(8.5, 19)])
+    elif name == "copy":
+        p.drawRoundedRect(QRectF(8.5, 8.5, 11.5, 11.5), 2, 2)
+        path = QPainterPath()
+        path.moveTo(6, 15.5)
+        path.lineTo(5.5, 15.5)
+        path.quadTo(4, 15.5, 4, 14)
+        path.lineTo(4, 5.5)
+        path.quadTo(4, 4, 5.5, 4)
+        path.lineTo(14, 4)
+        path.quadTo(15.5, 4, 15.5, 5.5)
+        path.lineTo(15.5, 6)
+        p.drawPath(path)
+    elif name == "scan":
+        # Four viewfinder corner brackets + center scan line
+        p.drawPolyline([QPointF(4, 8.5), QPointF(4, 5.5), QPointF(5.5, 4), QPointF(8.5, 4)])
+        p.drawPolyline([QPointF(15.5, 4), QPointF(18.5, 4), QPointF(20, 5.5), QPointF(20, 8.5)])
+        p.drawPolyline([QPointF(4, 15.5), QPointF(4, 18.5), QPointF(5.5, 20), QPointF(8.5, 20)])
+        p.drawPolyline([QPointF(15.5, 20), QPointF(18.5, 20), QPointF(20, 18.5), QPointF(20, 15.5)])
+        p.drawLine(QPointF(6.5, 12), QPointF(17.5, 12))
 
     p.end()
     return QIcon(pm)

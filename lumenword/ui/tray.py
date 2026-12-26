@@ -7,6 +7,7 @@ from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QIcon, QLinearGr
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from lumenword.config import AppConfig
+from lumenword.i18n import tr
 from lumenword.styles import build_menu_stylesheet, get_palette
 from lumenword.ui.icons import draw_icon
 
@@ -52,6 +53,7 @@ class TrayManager(QObject):
 
     open_vocab = Signal()
     open_import = Signal()
+    ocr_requested = Signal()
     toggle_enabled = Signal()
     mode_changed = Signal(str)
     open_settings = Signal()
@@ -79,6 +81,10 @@ class TrayManager(QObject):
         self.act_open = QAction("打开单词本", self)
         self.act_open.triggered.connect(self.open_vocab.emit)
         self.menu.addAction(self.act_open)
+
+        self.act_ocr = QAction("截图 OCR 查词", self)
+        self.act_ocr.triggered.connect(self.ocr_requested.emit)
+        self.menu.addAction(self.act_ocr)
 
         self.act_toggle = QAction("暂停划词监听", self)
         self.act_toggle.triggered.connect(self.toggle_enabled.emit)
@@ -141,23 +147,35 @@ class TrayManager(QObject):
         self.menu.setStyleSheet(qss)
         self.mode_menu.setStyleSheet(qss)
 
+        ul = self.config.ui_lang
         self.tray.setIcon(create_app_icon(self.config.enabled))
+        self.act_open.setText(tr("tray_open_vocab", ul))
+        self.act_ocr.setText(tr("ocr_tray", ul))
+        self.act_import.setText(tr("tray_import", ul))
+        self.mode_menu.setTitle(tr("tray_mode_menu", ul))
+        self._mode_actions["icon"].setText(tr("tray_mode_icon", ul))
+        self._mode_actions["direct"].setText(tr("tray_mode_direct", ul))
+        self._mode_actions["hotkey"].setText(tr("tray_mode_hotkey", ul))
+        self.act_settings.setText(tr("tray_settings", ul))
+        self.act_quit.setText(tr("tray_quit", ul))
+
         self.act_open.setIcon(draw_icon("book", ic, 14))
+        self.act_ocr.setIcon(draw_icon("scan", p["accent"], 14))
         self.act_import.setIcon(draw_icon("upload", ic, 14))
         self.mode_menu.setIcon(draw_icon("sparkles", p["accent"], 14))
         self.act_settings.setIcon(draw_icon("sliders", ic, 14))
         self.act_quit.setIcon(draw_icon("close", p["danger"], 14))
 
         if self.config.enabled:
-            self.act_status.setText("LumenWord · 划词运行中")
-            self.act_toggle.setText("暂停划词监听")
+            self.act_status.setText(tr("tray_running", ul))
+            self.act_toggle.setText(tr("tray_pause", ul))
             self.act_toggle.setIcon(draw_icon("pause", p["amber_text"], 14))
-            self.tray.setToolTip("LumenWord — 划词翻译运行中（点击打开单词本）")
+            self.tray.setToolTip(tr("tray_tip_running", ul))
         else:
-            self.act_status.setText("LumenWord · 划词已暂停")
-            self.act_toggle.setText("恢复划词监听")
+            self.act_status.setText(tr("tray_paused", ul))
+            self.act_toggle.setText(tr("tray_resume", ul))
             self.act_toggle.setIcon(draw_icon("play", p["green_text"], 14))
-            self.tray.setToolTip("LumenWord — 划词已暂停（点击打开单词本）")
+            self.tray.setToolTip(tr("tray_tip_paused", ul))
 
         act = self._mode_actions.get(self.config.trigger_mode)
         if act:

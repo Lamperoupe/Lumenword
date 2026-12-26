@@ -455,6 +455,111 @@ def is_likely_english(text: str) -> bool:
     return len(letters) >= len(cjk)
 
 
+def is_meaningful_selection(text: str) -> bool:
+    """Check whether text contains meaningful letters/ideographs in any language (rejects URLs/numbers/symbols)."""
+    if not text:
+        return False
+    stripped = text.strip()
+    if not stripped:
+        return False
+    if re.match(r"^(?:https?://|www\.|file://)", stripped, re.IGNORECASE):
+        return False
+    return any(ch.isalpha() for ch in stripped)
+
+
+def detect_text_language(text: str) -> str:
+    """Lightweight Unicode-script & diacritic language detector for fast auto-translation."""
+    s = (text or "").strip()
+    if not s:
+        return "en"
+    if re.search(r"[\u3040-\u30ff]", s):
+        return "ja"
+    if re.search(r"[\uac00-\ud7af\u1100-\u11ff]", s):
+        return "ko"
+    if re.search(r"[\u0400-\u04ff]", s):
+        return "ru"
+    if re.search(r"[\u4e00-\u9fff]", s):
+        return "zh-CN"
+    if re.search(r"[äöüßÄÖÜ]", s):
+        return "de"
+    if re.search(r"[éèêëàâçùûôîïœæÉÈÊËÀÂÇÙÛÔÎÏŒÆ]", s):
+        return "fr"
+    if re.search(r"[ñáíóúü¿¡ÑÁÍÓÚÜ]", s):
+        return "es"
+    return "en"
+
+
+def is_paragraph_or_sentence(text: str) -> bool:
+    """Return True when selected text is a full sentence or multi-sentence paragraph rather than a word/short phrase."""
+    s = (text or "").strip()
+    if not s:
+        return False
+    lang = detect_text_language(s)
+    if lang in ("zh-CN", "zh-TW", "ja", "ko"):
+        if len(s) >= 10:
+            return True
+        return len(s) >= 6 and bool(re.search(r"[，。？！；：,.?!;]", s))
+    tokens = s.split()
+    if len(tokens) >= 5 or len(s) >= 42:
+        return True
+    if len(tokens) >= 3 and bool(re.search(r"[.?!;。？！]", s)):
+        return True
+    return False
+
+
+_ABBREV_SPLIT_RE = re.compile(
+    r"\b(?:et al|Fig|Figs|Eq|Eqs|Ref|Refs|Tab|Table|Vol|No|Dr|Prof|Mr|Mrs|Ms|St|vs|e\.g|i\.e|cf|etc|approx)\.$",
+    re.IGNORECASE,
+)
+
+
+def extract_sentence_from_window(
+    full_text: str,
+    location: int,
+    length: int,
+    selected_word: str,
+) -> str:
+    """Slice a local window around a UTF-16/char range (used by macOS AXUIElement) and extract the enclosing sentence."""
+    if not full_text or not selected_word:
+        return ""
+    loc = max(0, min(int(location), len(full_text)))
+    end_idx = max(loc, min(loc + max(0, int(length)), len(full_text)))
+    window = full_text[max(0, loc - 600): min(len(full_text), end_idx + 600)]
+    para = re.sub(r"([A-Za-z])-\s*[\r\n]+\s*([A-Za-z])", r"\1\2", window)
+    para = re.sub(r"\s+", " ", para).strip()
+    if not para:
+        return ""
+
+    sentences: list[str] = []
+    start = 0
+    for m in re.finditer(r"([.!?。！？])(?:\s+|$)", para):
+        e = m.end()
+        chunk = para[start:e].strip()
+        before = para[max(0, m.start() - 12): m.start() + 1]
+        if m.group(1) == "." and (_ABBREV_SPLIT_RE.search(before) or re.search(r"\b[A-Z]\.$", before)):
+            continue
+        if chunk:
+            sentences.append(chunk)
+        start = e
+    tail = para[start:].strip()
+    if tail:
+        sentences.append(tail)
+
+    target_lower = selected_word.strip().lower()
+    word_pat = re.compile(r"\b" + re.escape(target_lower) + r"\b", re.IGNORECASE)
+    for sent in sentences:
+        if word_pat.search(sent):
+            s = re.sub(r"\s+", " ", sent).strip()
+            return s[:477].rstrip() + "..." if len(s) > 480 else s
+
+    prefix = target_lower[: max(3, min(len(target_lower), 5))]
+    for sent in sentences:
+        if target_lower in sent.lower() or prefix in sent.lower():
+            s = re.sub(r"\s+", " ", sent).strip()
+            return s[:477].rstrip() + "..." if len(s) > 480 else s
+    return ""
+
+
 def normalize_key(text: str) -> str:
     """Canonical lowercase key for storage lookup."""
     return re.sub(r"\s+", " ", clean_text(text)).lower()

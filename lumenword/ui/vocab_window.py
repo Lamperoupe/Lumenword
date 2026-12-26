@@ -9,6 +9,7 @@ import ctypes
 import ctypes.wintypes as wt
 import sys
 import threading
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QSize, Qt, Signal
@@ -36,7 +37,13 @@ from PySide6.QtWidgets import (
 
 from lumenword.audio import AudioPlayer
 from lumenword.config import AppConfig
-from lumenword.storage import VocabStorage, WordEntry
+from lumenword.i18n import (
+    get_lang_short_label,
+    get_source_languages,
+    get_target_languages,
+    tr,
+)
+from lumenword.storage import VocabStorage, WordEntry, preview_sm2_intervals
 from lumenword.styles import get_palette
 from lumenword.translator import TranslationService
 from lumenword.ui.glass import apply_acrylic_glass, update_rounded_region
@@ -77,11 +84,12 @@ class PinPaperPopover(QDialog):
         vl.setContentsMargins(14, 12, 14, 12)
         vl.setSpacing(9)
 
-        t = QLabel("固定当前阅读文献")
+        ul = config.ui_lang
+        t = QLabel(tr("pop_pin_title", ul))
         t.setStyleSheet("font-size: 13.5px; font-weight: 700;")
         vl.addWidget(t)
 
-        hint = QLabel("固定后，所有划词将自动归属该文献名，避免识别为阅读器软件名。")
+        hint = QLabel(tr("pop_pin_hint", ul))
         hint.setWordWrap(True)
         hint.setObjectName("MutedLabel")
         vl.addWidget(hint)
@@ -89,7 +97,7 @@ class PinPaperPopover(QDialog):
         self.combo = QComboBox()
         self.combo.setEditable(True)
         self.combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.combo.lineEdit().setPlaceholderText("输入论文标题或从历史文献选择…")
+        self.combo.lineEdit().setPlaceholderText(tr("pop_pin_ph", ul))
         items = list(dict.fromkeys(([current_paper] if current_paper else []) + recent_papers))
         self.combo.addItems(items)
         self.combo.setCurrentText(current_paper)
@@ -97,13 +105,13 @@ class PinPaperPopover(QDialog):
 
         row = QHBoxLayout()
         row.setSpacing(6)
-        clear_btn = QPushButton("取消固定")
+        clear_btn = QPushButton(tr("pop_pin_clear", ul))
         clear_btn.setObjectName("GhostButton")
         clear_btn.clicked.connect(self._clear)
         row.addWidget(clear_btn)
         row.addStretch(1)
 
-        save_btn = QPushButton("设为当前文献")
+        save_btn = QPushButton(tr("pop_pin_save", ul))
         save_btn.setObjectName("PrimaryButton")
         save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         save_btn.clicked.connect(self._save)
@@ -119,8 +127,118 @@ class PinPaperPopover(QDialog):
         self.accept()
 
 
+class LanguagePopover(QDialog):
+    """Lightweight Apple-style popover for switching source & target translation languages."""
+
+    language_updated = Signal(str, str)
+
+    def __init__(
+        self,
+        source_lang: str,
+        target_lang: str,
+        config: AppConfig,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.config = config
+        self.setWindowFlags(Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setFixedWidth(340)
+
+        p = get_palette(config.theme)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        surface = QWidget()
+        surface.setObjectName("DialogSurface")
+        outer.addWidget(surface)
+
+        vl = QVBoxLayout(surface)
+        vl.setContentsMargins(14, 12, 14, 12)
+        vl.setSpacing(10)
+
+        ul = config.ui_lang
+        t = QLabel(tr("pop_lang_title", ul))
+        t.setStyleSheet("font-size: 13.5px; font-weight: 700;")
+        vl.addWidget(t)
+
+        hint = QLabel(tr("pop_lang_hint", ul))
+        hint.setWordWrap(True)
+        hint.setObjectName("MutedLabel")
+        vl.addWidget(hint)
+
+        pick = QHBoxLayout()
+        pick.setSpacing(6)
+
+        self.src_combo = QComboBox()
+        for code, label in get_source_languages(ul):
+            self.src_combo.addItem(label, code)
+        si = self.src_combo.findData(source_lang)
+        self.src_combo.setCurrentIndex(si if si >= 0 else 0)
+        pick.addWidget(self.src_combo, 1)
+
+        swap_btn = QPushButton("")
+        swap_btn.setObjectName("IconButton")
+        swap_btn.setIcon(draw_icon("swap", p["icon"], 14))
+        swap_btn.setIconSize(QSize(14, 14))
+        swap_btn.setFixedSize(28, 28)
+        swap_btn.setToolTip(tr("swap_lang_tip", ul))
+        swap_btn.clicked.connect(self._swap)
+        pick.addWidget(swap_btn)
+
+        self.tgt_combo = QComboBox()
+        for code, label in get_target_languages(ul):
+            self.tgt_combo.addItem(label, code)
+        ti = self.tgt_combo.findData(target_lang)
+        self.tgt_combo.setCurrentIndex(ti if ti >= 0 else 0)
+        pick.addWidget(self.tgt_combo, 1)
+        vl.addLayout(pick)
+
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        reset_btn = QPushButton(tr("reset_default", ul))
+        reset_btn.setObjectName("GhostButton")
+        reset_btn.clicked.connect(self._reset)
+        row.addWidget(reset_btn)
+        row.addStretch(1)
+
+        apply_btn = QPushButton(tr("pop_lang_apply", ul))
+        apply_btn.setObjectName("PrimaryButton")
+        apply_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        apply_btn.clicked.connect(self._apply)
+        row.addWidget(apply_btn)
+        vl.addLayout(row)
+
+    def _swap(self) -> None:
+        s = self.src_combo.currentData() or "auto"
+        t = self.tgt_combo.currentData() or "zh-CN"
+        if s == "auto":
+            new_src = t
+            new_tgt = "en" if t != "en" else "zh-CN"
+        else:
+            new_src, new_tgt = t, s
+        si = self.src_combo.findData(new_src)
+        ti = self.tgt_combo.findData(new_tgt)
+        if si >= 0:
+            self.src_combo.setCurrentIndex(si)
+        if ti >= 0:
+            self.tgt_combo.setCurrentIndex(ti)
+
+    def _reset(self) -> None:
+        self.language_updated.emit("auto", "zh-CN")
+        self.accept()
+
+    def _apply(self) -> None:
+        self.language_updated.emit(
+            self.src_combo.currentData() or "auto",
+            self.tgt_combo.currentData() or "zh-CN",
+        )
+        self.accept()
+
+
 class FlashcardReviewDialog(QDialog):
-    """Frameless, scroll-safe macOS-style flashcard review dialog."""
+    """Frameless, scroll-safe macOS-style SM-2 spaced repetition flashcard review dialog."""
 
     vocab_changed = Signal()
 
@@ -135,22 +253,30 @@ class FlashcardReviewDialog(QDialog):
         super().__init__(parent)
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.resize(640, 540)
+        self.resize(650, 555)
         self.setMinimumSize(520, 440)
         self.config = config
         self.storage = storage
         self.audio = audio
 
+        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        due = [
+            w for w in words
+            if not w.mastered and (not w.next_review_at or w.next_review_at <= now_iso)
+        ]
         unmastered = [w for w in words if not w.mastered]
+        pool = due or unmastered or words
         self._deck = sorted(
-            unmastered or words,
-            key=lambda w: (-w.encounter_count, w.last_seen_at),
+            pool,
+            key=lambda w: (w.next_review_at or "", -w.encounter_count, w.last_seen_at),
         )
         self._idx = 0
         self._revealed = False
+        self._completed = False
 
         p = get_palette(self.config.theme)
         ic = p["icon"]
+        ul = self.config.ui_lang
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -164,7 +290,7 @@ class FlashcardReviewDialog(QDialog):
         layout.setSpacing(12)
 
         top = QHBoxLayout()
-        title_l = QLabel("抽卡复习")
+        title_l = QLabel(tr("fc_title", ul))
         title_l.setStyleSheet("font-size: 15px; font-weight: 700; letter-spacing: -0.3px;")
         top.addWidget(title_l)
 
@@ -172,6 +298,10 @@ class FlashcardReviewDialog(QDialog):
         self.progress_lbl.setObjectName("MutedLabel")
         top.addWidget(self.progress_lbl)
         top.addStretch(1)
+
+        self.sr_badge = QLabel("")
+        self.sr_badge.setObjectName("SpeedBadge")
+        top.addWidget(self.sr_badge)
 
         self.encounter_lbl = QLabel("")
         self.encounter_lbl.setObjectName("EncounterBadge")
@@ -203,7 +333,7 @@ class FlashcardReviewDialog(QDialog):
 
         phon_row = QHBoxLayout()
         phon_row.addStretch(1)
-        self.audio_btn = QPushButton("朗读发音")
+        self.audio_btn = QPushButton(tr("fc_audio", ul))
         self.audio_btn.setObjectName("PhoneticPill")
         self.audio_btn.setIcon(draw_icon("volume", ic, 13))
         self.audio_btn.setIconSize(QSize(13, 13))
@@ -265,35 +395,87 @@ class FlashcardReviewDialog(QDialog):
 
         layout.addWidget(card, 1)
 
-        actions = QHBoxLayout()
-        actions.setSpacing(8)
+        # Pre-reveal action bar
+        self.pre_reveal_bar = QWidget()
+        pre_l = QHBoxLayout(self.pre_reveal_bar)
+        pre_l.setContentsMargins(0, 0, 0, 0)
+        pre_l.setSpacing(8)
 
-        self.prev_btn = QPushButton("上一个")
+        self.prev_btn = QPushButton(tr("fc_prev", ul))
         self.prev_btn.setIcon(draw_icon("arrow_left", ic, 13))
         self.prev_btn.setIconSize(QSize(13, 13))
         self.prev_btn.clicked.connect(self._prev)
-        actions.addWidget(self.prev_btn)
+        pre_l.addWidget(self.prev_btn)
 
-        self.reveal_btn = QPushButton("显示释义")
+        self.reveal_btn = QPushButton(tr("fc_show_ans", ul))
         self.reveal_btn.setObjectName("PrimaryButton")
+        self.reveal_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.reveal_btn.clicked.connect(self._toggle_reveal)
-        actions.addWidget(self.reveal_btn, 1)
+        pre_l.addWidget(self.reveal_btn, 1)
 
-        self.master_btn = QPushButton("标为已掌握")
-        self.master_btn.setObjectName("SuccessButton")
-        self.master_btn.setIcon(draw_icon("check", p["green_text"], 13))
-        self.master_btn.setIconSize(QSize(13, 13))
-        self.master_btn.clicked.connect(self._mark_mastered_and_next)
-        actions.addWidget(self.master_btn)
-
-        self.next_btn = QPushButton("下一个")
+        self.next_btn = QPushButton(tr("fc_next", ul))
         self.next_btn.setIcon(draw_icon("arrow_right", ic, 13))
         self.next_btn.setIconSize(QSize(13, 13))
         self.next_btn.clicked.connect(self._next)
-        actions.addWidget(self.next_btn)
+        pre_l.addWidget(self.next_btn)
+        layout.addWidget(self.pre_reveal_bar)
 
-        layout.addLayout(actions)
+        # Post-reveal SM-2 3-tier Rating Bar (Again / Hard / Good with live interval previews)
+        self.rating_bar = QWidget()
+        rt_l = QHBoxLayout(self.rating_bar)
+        rt_l.setContentsMargins(0, 0, 0, 0)
+        rt_l.setSpacing(8)
+
+        self.again_btn = QPushButton("")
+        self.again_btn.setObjectName("DangerButton")
+        self.again_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.again_btn.clicked.connect(lambda: self._rate_current("again"))
+        rt_l.addWidget(self.again_btn, 1)
+
+        self.hard_btn = QPushButton("")
+        self.hard_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.hard_btn.setStyleSheet(
+            f"background: {p['amber_bg']}; color: {p['amber_text']}; "
+            f"border: 1px solid {p['amber_border']}; border-radius: 8px; padding: 6px 12px; font-weight: 600;"
+        )
+        self.hard_btn.clicked.connect(lambda: self._rate_current("hard"))
+        rt_l.addWidget(self.hard_btn, 1)
+
+        self.good_btn = QPushButton("")
+        self.good_btn.setObjectName("SuccessButton")
+        self.good_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.good_btn.clicked.connect(lambda: self._rate_current("good"))
+        rt_l.addWidget(self.good_btn, 1)
+
+        self.rating_bar.hide()
+        layout.addWidget(self.rating_bar)
+
         self._render()
+
+    def keyPressEvent(self, event) -> None:  # type: ignore[override]
+        if self._completed:
+            super().keyPressEvent(event)
+            return
+        k = event.key()
+        if k == Qt.Key.Key_Space:
+            if not self._revealed:
+                self._toggle_reveal()
+                event.accept()
+                return
+        elif self._revealed:
+            if k == Qt.Key.Key_1:
+                self._rate_current("again")
+                event.accept()
+                return
+            if k == Qt.Key.Key_2:
+                self._rate_current("hard")
+                event.accept()
+                return
+            if k == Qt.Key.Key_3:
+                self._rate_current("good")
+                event.accept()
+                return
+        super().keyPressEvent(event)
 
     def showEvent(self, event) -> None:  # type: ignore[override]
         super().showEvent(event)
@@ -313,23 +495,39 @@ class FlashcardReviewDialog(QDialog):
         super().mousePressEvent(event)
 
     def _current(self) -> WordEntry | None:
-        return self._deck[self._idx] if self._deck else None
+        return self._deck[self._idx] if (self._deck and 0 <= self._idx < len(self._deck)) else None
 
     def _render(self) -> None:
-        w = self._current()
-        if w is None:
-            self.word_lbl.setText("暂无可复习单词")
-            self.answer_lbl.setText("")
+        ul = self.config.ui_lang
+        if self._completed or not self._deck:
+            self.word_lbl.setText(tr("fc_done_title", ul))
+            self.audio_btn.hide()
+            self.sr_badge.hide()
+            self.encounter_lbl.hide()
+            self.answer_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.answer_lbl.setText(tr("fc_done_sub", ul))
             self.example_box.hide()
             self.sources_lbl.hide()
+            self.pre_reveal_bar.hide()
+            self.rating_bar.hide()
+            return
+
+        w = self._current()
+        if w is None:
             return
 
         p = get_palette(self.config.theme)
         self.progress_lbl.setText(f"{self._idx + 1} / {len(self._deck)}")
-        self.encounter_lbl.setText(f"遇到 {w.encounter_count} 次")
+        self.encounter_lbl.setText(f"×{w.encounter_count}")
+        self.encounter_lbl.show()
+        self.sr_badge.setText(
+            tr("fc_due_badge", ul, reps=w.sr_reps) if w.sr_reps > 0 else tr("fc_new_badge", ul)
+        )
+        self.sr_badge.show()
         self.word_lbl.setText(w.word)
-        phon = f"/{w.phonetic_us}/" if w.phonetic_us else (f"/{w.phonetic_uk}/" if w.phonetic_uk else "朗读")
+        phon = f"/{w.phonetic_us}/" if w.phonetic_us else (f"/{w.phonetic_uk}/" if w.phonetic_uk else tr("fc_audio", ul))
         self.audio_btn.setText(phon)
+        self.audio_btn.show()
 
         if self._revealed:
             if w.definitions:
@@ -339,9 +537,9 @@ class FlashcardReviewDialog(QDialog):
                 ]
                 html = "<br>".join(lines)
             else:
-                html = w.summary or "暂无释义"
+                html = w.summary or tr("no_meaning", ul)
             if w.academic_note:
-                html += f"<br><br><span style='color:{p['accent_text']};'>学术语境：{w.academic_note}</span>"
+                html += f"<br><br><span style='color:{p['accent_text']};'>{tr('academic_prefix', ul, note=w.academic_note)}</span>"
             self.answer_lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
             self.answer_lbl.setText(html)
 
@@ -350,22 +548,34 @@ class FlashcardReviewDialog(QDialog):
                 self.example_lbl.setText(f"“{ex.sentence}”")
                 self.example_tran_lbl.setText(ex.translation)
                 self.example_tran_lbl.setVisible(bool(ex.translation))
-                self.example_ctx_lbl.setText(f"句中释义：{ex.context_meaning}")
+                ctx_prefix = "Context: " if ul == "en" else "句中释义："
+                self.example_ctx_lbl.setText(f"{ctx_prefix}{ex.context_meaning}")
                 self.example_ctx_lbl.setVisible(bool(ex.context_meaning))
                 self.example_box.show()
             else:
                 self.example_box.hide()
 
             if w.sources:
-                self.sources_lbl.setText("出现文献：" + "  ·  ".join(w.sources))
+                src_prefix = "Papers: " if ul == "en" else "出现文献："
+                self.sources_lbl.setText(src_prefix + "  ·  ".join(w.sources))
                 self.sources_lbl.show()
             else:
                 self.sources_lbl.hide()
 
-            self.reveal_btn.setText("隐藏释义")
+            # Update SM-2 interval previews on rating buttons
+            ivs = preview_sm2_intervals(w, ui_lang=ul)
+            self.again_btn.setText(f"{tr('fc_again', ul)} · {ivs['again']}  (1)")
+            self.hard_btn.setText(f"{tr('fc_hard', ul)} · {ivs['hard']}  (2)")
+            self.good_btn.setText(f"{tr('fc_good', ul)} · {ivs['good']}  (3)")
+            self.pre_reveal_bar.hide()
+            self.rating_bar.show()
         else:
             self.answer_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.answer_lbl.setText("回忆这个词在文献中的含义，点击下方「显示释义」核对")
+            self.answer_lbl.setText(
+                "Recall the meaning in context, then press Space or click Show Answer."
+                if ul == "en"
+                else "回忆这个词在文献中的含义，按空格或点击「显示释义」核对"
+            )
             if w.examples:
                 self.example_lbl.setText(w.examples[0].sentence)
                 self.example_tran_lbl.hide()
@@ -374,9 +584,8 @@ class FlashcardReviewDialog(QDialog):
             else:
                 self.example_box.hide()
             self.sources_lbl.hide()
-            self.reveal_btn.setText("显示释义")
-
-        self.master_btn.setText("取消掌握" if w.mastered else "标为已掌握")
+            self.rating_bar.hide()
+            self.pre_reveal_bar.show()
 
     def _toggle_reveal(self) -> None:
         self._revealed = not self._revealed
@@ -396,17 +605,31 @@ class FlashcardReviewDialog(QDialog):
         self._revealed = False
         self._render()
 
-    def _mark_mastered_and_next(self) -> None:
+    def _rate_current(self, rating: str) -> None:
         w = self._current()
         if w is None:
             return
-        w.mastered = not w.mastered
-        self.storage.set_mastered(w.id, w.mastered)
+        updated = self.storage.review_word(w.id, rating)
         self.vocab_changed.emit()
-        if w.mastered and len(self._deck) > 1:
-            self._next()
+
+        # Requeue forgotten cards near the end of this session so user actively re-tests them!
+        if rating == "again" and updated is not None:
+            self._deck[self._idx] = updated
+            if len(self._deck) > 1:
+                card = self._deck.pop(self._idx)
+                insert_pos = min(len(self._deck), self._idx + 3)
+                self._deck.insert(insert_pos, card)
+                if self._idx >= len(self._deck):
+                    self._idx = 0
         else:
-            self._render()
+            self._deck.pop(self._idx)
+            if not self._deck:
+                self._completed = True
+            elif self._idx >= len(self._deck):
+                self._idx = 0
+
+        self._revealed = False
+        self._render()
 
     def _play_current(self) -> None:
         w = self._current()
@@ -421,6 +644,8 @@ class VocabWindow(QMainWindow):
     toggle_enabled_requested = Signal()
     quick_lookup_requested = Signal(str)
     pinned_paper_changed = Signal(str)
+    language_changed = Signal(str, str)
+    ocr_requested = Signal()
 
     _ex_analyzed = Signal(str, str, str)
     _existing_ex_analyzed = Signal(int, str, str)
@@ -455,6 +680,7 @@ class VocabWindow(QMainWindow):
         self.toast = SonnerToast(self)
         self._ex_analyzed.connect(self._on_new_example_analyzed)
         self._existing_ex_analyzed.connect(self._on_existing_example_analyzed)
+        self.apply_ui_language()
         self.refresh_theme_icons()
         self.refresh_all()
 
@@ -667,6 +893,16 @@ class VocabWindow(QMainWindow):
         self.paper_pill_btn.clicked.connect(self._open_paper_popover)
         hb.addWidget(self.paper_pill_btn)
 
+        # Compact Apple-style Language Switcher Pill
+        self.lang_pill_btn = QPushButton("自动 → 简中")
+        self.lang_pill_btn.setObjectName("PaperPillBtn")
+        self.lang_pill_btn.setIconSize(QSize(12, 12))
+        self.lang_pill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.lang_pill_btn.setToolTip("点击切换划词与例句翻译语种")
+        self.lang_pill_btn.clicked.connect(self._open_language_popover)
+        hb.addWidget(self.lang_pill_btn)
+        self.sync_language_pill()
+
         hb.addStretch(1)
 
         self.pause_btn = QPushButton("划词中")
@@ -674,6 +910,14 @@ class VocabWindow(QMainWindow):
         self.pause_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.pause_btn.clicked.connect(self.toggle_enabled_requested.emit)
         hb.addWidget(self.pause_btn)
+
+        self.ocr_btn = QPushButton("OCR")
+        self.ocr_btn.setObjectName("GhostButton")
+        self.ocr_btn.setIconSize(QSize(13, 13))
+        self.ocr_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.ocr_btn.setToolTip(tr("ocr_tip", self.config.ui_lang))
+        self.ocr_btn.clicked.connect(self.ocr_requested.emit)
+        hb.addWidget(self.ocr_btn)
 
         self.mask_btn = QPushButton("自测")
         self.mask_btn.setObjectName("GhostButton")
@@ -698,13 +942,21 @@ class VocabWindow(QMainWindow):
         self.data_btn.setIconSize(QSize(13, 13))
         self.data_btn.setToolTip("导入本地极速词库或导出单词本")
         self.data_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        data_menu = QMenu(self)
-        data_menu.addAction("导入词库 / 单词本（TXT / JSON / CSV）", self.open_import_dialog)
-        data_menu.addSeparator()
-        data_menu.addAction("导出为 CSV（Excel 表格）", lambda: self._export("csv"))
-        data_menu.addAction("导出为 Anki 牌组（.tsv）", lambda: self._export("anki"))
-        data_menu.addAction("导出为 Markdown（Obsidian / Notion）", lambda: self._export("md"))
-        self.data_btn.setMenu(data_menu)
+        self.data_menu = QMenu(self)
+        self.act_import_data = self.data_menu.addAction(
+            tr("menu_import", self.config.ui_lang), self.open_import_dialog
+        )
+        self.data_menu.addSeparator()
+        self.act_exp_csv = self.data_menu.addAction(
+            tr("menu_export_csv", self.config.ui_lang), lambda: self._export("csv")
+        )
+        self.act_exp_anki = self.data_menu.addAction(
+            tr("menu_export_anki", self.config.ui_lang), lambda: self._export("anki")
+        )
+        self.act_exp_md = self.data_menu.addAction(
+            tr("menu_export_md", self.config.ui_lang), lambda: self._export("md")
+        )
+        self.data_btn.setMenu(self.data_menu)
         hb.addWidget(self.data_btn)
 
         self.settings_btn = QPushButton("")
@@ -879,9 +1131,9 @@ class VocabWindow(QMainWindow):
 
         # --- 3. Examples Section (Clean Pull-Quotes + Collapsible Add-Example Form) ---
         ex_hdr = QHBoxLayout()
-        ex_title = QLabel("例句与语境")
-        ex_title.setObjectName("SectionLabel")
-        ex_hdr.addWidget(ex_title)
+        self.d_ex_title = QLabel("例句与语境")
+        self.d_ex_title.setObjectName("SectionLabel")
+        ex_hdr.addWidget(self.d_ex_title)
         ex_hdr.addStretch(1)
 
         self.toggle_add_ex_btn = QPushButton("添加例句")
@@ -1078,6 +1330,95 @@ class VocabWindow(QMainWindow):
         else:
             self.toast.show_message("已取消固定，恢复自动识别阅读窗口", kind="neutral")
 
+    def sync_language_pill(self) -> None:
+        ul = self.config.ui_lang
+        src = get_lang_short_label(self.config.source_lang, ul)
+        tgt = get_lang_short_label(self.config.target_lang, ul)
+        self.lang_pill_btn.setText(f"{src} → {tgt}")
+        is_custom = not (self.config.source_lang == "auto" and self.config.target_lang == "zh-CN")
+        self.lang_pill_btn.setProperty("pinned", "true" if is_custom else "false")
+        self.lang_pill_btn.style().unpolish(self.lang_pill_btn)
+        self.lang_pill_btn.style().polish(self.lang_pill_btn)
+
+    def apply_ui_language(self) -> None:
+        """Update all main-window labels, menus, pills, segmented filters, and tooltips live."""
+        ul = self.config.ui_lang
+        self.search_input.setPlaceholderText(tr("search_ph", ul))
+        self.segmented.set_labels(
+            [
+                ("all", tr("seg_all", ul)),
+                ("unmastered", tr("seg_unmastered", ul)),
+                ("frequent", tr("seg_frequent", ul)),
+                ("mastered", tr("seg_mastered", ul)),
+            ]
+        )
+        if self.source_combo.count() > 0:
+            self.source_combo.setItemText(0, tr("filter_all_papers", ul))
+        if self.tag_combo.count() > 0:
+            self.tag_combo.setItemText(0, tr("filter_tags", ul))
+        sort_labels = [
+            tr("sort_last_seen", ul),
+            tr("sort_encounters", ul),
+            tr("sort_created", ul),
+            tr("sort_alpha", ul),
+        ]
+        for i, lbl in enumerate(sort_labels):
+            if i < self.sort_combo.count():
+                self.sort_combo.setItemText(i, lbl)
+
+        self.sync_pinned_paper_bar()
+        self.sync_language_pill()
+        self.lang_pill_btn.setToolTip(tr("lang_pill_tip", ul))
+        self.ocr_btn.setText(tr("ocr_btn", ul))
+        self.ocr_btn.setToolTip(tr("ocr_tip", ul))
+        self.mask_btn.setText(tr("self_test_btn", ul))
+        self.mask_btn.setToolTip(tr("self_test_tip", ul))
+        self.quiz_btn.setText(tr("flashcards_btn", ul))
+        self.quiz_btn.setToolTip(tr("flashcards_tip", ul))
+        self.data_btn.setText(tr("library_btn", ul))
+        self.data_btn.setToolTip(tr("library_tip", ul))
+        self.act_import_data.setText(tr("menu_import", ul))
+        self.act_exp_csv.setText(tr("menu_export_csv", ul))
+        self.act_exp_anki.setText(tr("menu_export_anki", ul))
+        self.act_exp_md.setText(tr("menu_export_md", ul))
+        self.settings_btn.setToolTip(tr("settings_tip", ul))
+        self.min_btn.setToolTip(tr("minimize", ul))
+        self.max_btn.setToolTip(tr("maximize", ul))
+        self.win_close_btn.setToolTip(tr("hide_to_tray", ul))
+        self.empty_detail_lbl.setText(tr("empty_detail", ul))
+        self.reveal_detail_btn.setText(tr("reveal_btn", ul))
+        self.d_ex_title.setText(tr("examples_section", ul))
+        self.toggle_add_ex_btn.setText(tr("add_example_chip", ul))
+        self.d_sources_title.setText(tr("sources_section", ul))
+        self.toggle_add_src_btn.setText(tr("add_source_chip", ul))
+        self.update_enabled_indicator()
+        self.refresh_all()
+
+    def _open_language_popover(self) -> None:
+        pop = LanguagePopover(
+            source_lang=self.config.source_lang,
+            target_lang=self.config.target_lang,
+            config=self.config,
+            parent=self,
+        )
+        pop.language_updated.connect(self._on_language_updated)
+        global_pt = self.lang_pill_btn.mapToGlobal(QPoint(0, self.lang_pill_btn.height() + 6))
+        pop.move(global_pt)
+        pop.exec()
+
+    def _on_language_updated(self, src: str, tgt: str) -> None:
+        self.config.source_lang = src
+        self.config.target_lang = tgt
+        self.config.save()
+        self.sync_language_pill()
+        self.refresh_theme_icons()
+        self.language_changed.emit(src, tgt)
+        ul = self.config.ui_lang
+        s_lbl = get_lang_short_label(src, ul)
+        t_lbl = get_lang_short_label(tgt, ul)
+        msg = f"Languages: {s_lbl} → {t_lbl}" if ul == "en" else f"翻译语种已切换为：{s_lbl} → {t_lbl}"
+        self.toast.show_message(msg, kind="success")
+
     def refresh_theme_icons(self) -> None:
         p = get_palette(self.config.theme)
         ic = p["icon"]
@@ -1086,6 +1427,9 @@ class VocabWindow(QMainWindow):
 
         self.logo_lbl.setPixmap(create_app_icon(self.config.enabled).pixmap(24, 24))
         self.paper_pill_btn.setIcon(draw_icon("pin", ac if self.config.pinned_paper else ic, 12))
+        lang_custom = not (self.config.source_lang == "auto" and self.config.target_lang == "zh-CN")
+        self.lang_pill_btn.setIcon(draw_icon("globe", ac if lang_custom else ic, 12))
+        self.ocr_btn.setIcon(draw_icon("scan", ic, 13))
         self.mask_btn.setIcon(draw_icon("eye", ac if self._mask_mode else ic, 13))
         self.quiz_btn.setIcon(draw_icon("layers", ic, 13))
         self.data_btn.setIcon(draw_icon("download", ic, 13))
@@ -1178,13 +1522,14 @@ class VocabWindow(QMainWindow):
         return card
 
     def sync_pinned_paper_bar(self) -> None:
+        ul = self.config.ui_lang
         pinned = (self.config.pinned_paper or "").strip()
         if pinned:
             short = pinned if len(pinned) <= 22 else pinned[:20] + "…"
-            self.paper_pill_btn.setText(f"当前文献：{short}")
+            self.paper_pill_btn.setText(tr("pin_paper_active", ul, name=short))
             self.paper_pill_btn.setProperty("pinned", "true")
         else:
-            self.paper_pill_btn.setText("固定当前文献")
+            self.paper_pill_btn.setText(tr("pin_paper_default", ul))
             self.paper_pill_btn.setProperty("pinned", "false")
         self.paper_pill_btn.style().unpolish(self.paper_pill_btn)
         self.paper_pill_btn.style().polish(self.paper_pill_btn)
@@ -1203,15 +1548,16 @@ class VocabWindow(QMainWindow):
 
     def update_enabled_indicator(self) -> None:
         p = get_palette(self.config.theme)
+        ul = self.config.ui_lang
         if self.config.enabled:
-            self.pause_btn.setText("划词中")
+            self.pause_btn.setText(tr("listening_on", ul))
             self.pause_btn.setIcon(draw_icon("pause", p["green_text"], 11))
             self.pause_btn.setStyleSheet(
                 f"background: {p['green_bg']}; color: {p['green_text']}; "
                 f"border: 1px solid {p['green_border']}; font-weight: 600; border-radius: 7px; padding: 4px 9px; font-size: 12px;"
             )
         else:
-            self.pause_btn.setText("已暂停")
+            self.pause_btn.setText(tr("listening_off", ul))
             self.pause_btn.setIcon(draw_icon("play", p["amber_text"], 11))
             self.pause_btn.setStyleSheet(
                 f"background: {p['amber_bg']}; color: {p['amber_text']}; "
@@ -1229,18 +1575,27 @@ class VocabWindow(QMainWindow):
         self._refresh_stats()
 
     def _refresh_stats(self) -> None:
+        ul = self.config.ui_lang
         st = self.storage.get_stats()
         local_cnt = self.storage.get_local_dict_total()
-        extra = f" · 词库 {local_cnt}" if local_cnt > 0 else ""
-        self.stats_lbl.setText(f"{st['total']} 词{extra}")
+        if local_cnt > 0:
+            self.stats_lbl.setText(tr("stats_fmt", ul, words=st["total"], dicts=local_cnt))
+        else:
+            self.stats_lbl.setText(tr("stats_words_only", ul, words=st["total"]))
+        due = int(st.get("due", 0))
+        if due > 0:
+            self.quiz_btn.setText(tr("cards_due_fmt", ul, n=due))
+        else:
+            self.quiz_btn.setText(tr("flashcards_btn", ul))
 
     def _refresh_filter_options(self) -> None:
+        ul = self.config.ui_lang
         cur_src = self.source_combo.currentData() or ""
         cur_tag = self.tag_combo.currentData() or ""
 
         self.source_combo.blockSignals(True)
         self.source_combo.clear()
-        self.source_combo.addItem("全部文献", "")
+        self.source_combo.addItem(tr("filter_all_papers", ul), "")
         for s in self.storage.get_all_sources():
             label = s if len(s) <= 20 else s[:18] + "…"
             self.source_combo.addItem(label, s)
@@ -1251,7 +1606,7 @@ class VocabWindow(QMainWindow):
 
         self.tag_combo.blockSignals(True)
         self.tag_combo.clear()
-        self.tag_combo.addItem("标签", "")
+        self.tag_combo.addItem(tr("filter_tags", ul), "")
         for t in self.storage.get_all_tags():
             self.tag_combo.addItem(f"#{t}", t)
         t_idx = self.tag_combo.findData(cur_tag)
@@ -1605,8 +1960,8 @@ class VocabWindow(QMainWindow):
         self.d_trans_ex_btn.setText("解析中…")
 
         def _worker() -> None:
-            tr, cm, notice = self.translator.analyze_word_in_sentence(word, sent)
-            self._ex_analyzed.emit(tr, cm, notice)
+            tran, cm, notice = self.translator.analyze_word_in_sentence(word, sent)
+            self._ex_analyzed.emit(tran, cm, notice)
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -1624,8 +1979,8 @@ class VocabWindow(QMainWindow):
         self.toast.show_message("正在请求 AI 生成句中释义…", kind="neutral", duration_ms=1800)
 
         def _worker() -> None:
-            tr, cm, _notice = self.translator.analyze_word_in_sentence(word, sentence)
-            self._existing_ex_analyzed.emit(example_id, tr, cm)
+            tran, cm, _notice = self.translator.analyze_word_in_sentence(word, sentence)
+            self._existing_ex_analyzed.emit(example_id, tran, cm)
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -1654,10 +2009,16 @@ class VocabWindow(QMainWindow):
             self.quick_lookup_requested.emit(word)
 
     def _open_flashcards(self) -> None:
-        if not self._words:
-            self.toast.show_message("当前筛选条件下暂无可复习的单词", kind="warn")
+        all_words = self.storage.list_words()
+        if not all_words:
+            msg = (
+                "Your vocabulary book is empty. Add words first to review."
+                if self.config.ui_lang == "en"
+                else "单词本暂无词条，请先划词收藏后再抽卡复习"
+            )
+            self.toast.show_message(msg, kind="warn")
             return
-        dlg = FlashcardReviewDialog(self._words, self.config, self.storage, self.audio, self)
+        dlg = FlashcardReviewDialog(all_words, self.config, self.storage, self.audio, self)
         dlg.vocab_changed.connect(self.refresh_list)
         dlg.exec()
 

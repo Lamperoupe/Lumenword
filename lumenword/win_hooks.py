@@ -17,7 +17,14 @@ from pynput import keyboard, mouse
 from PySide6.QtCore import QObject, Signal
 
 from lumenword.config import AppConfig
-from lumenword.lemmatizer import clean_text, is_likely_english
+from lumenword.lemmatizer import (
+    clean_text,
+    detect_text_language,
+    extract_sentence_from_window,
+    is_likely_english,
+    is_meaningful_selection,
+    is_paragraph_or_sentence,
+)
 
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
@@ -431,6 +438,28 @@ elif IS_MAC:
         return sorted({line.strip().lower() for line in out.splitlines() if line.strip()})
 
     def get_cursor_pos() -> tuple[int, int]:
+        try:
+            import ctypes
+
+            class _CGPoint(ctypes.Structure):
+                _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+            cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+            cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+            cg.CGEventCreate.argtypes = [ctypes.c_void_p]
+            cg.CGEventCreate.restype = ctypes.c_void_p
+            cg.CGEventGetLocation.argtypes = [ctypes.c_void_p]
+            cg.CGEventGetLocation.restype = _CGPoint
+            cf.CFRelease.argtypes = [ctypes.c_void_p]
+            ev = cg.CGEventCreate(None)
+            if ev:
+                try:
+                    pt = cg.CGEventGetLocation(ev)
+                    return int(pt.x), int(pt.y)
+                finally:
+                    cf.CFRelease(ev)
+        except Exception:
+            pass
         return 500, 360
 
     def _read_clipboard_text(retries: int = 2) -> str | None:
@@ -470,8 +499,185 @@ elif IS_MAC:
                 _write_clipboard_text("")
         return captured
 
-    def _extract_context_sentence_uia(selected_word: str) -> str:
+    def _extract_context_sentence_macos(selected_word: str) -> str:
+        """Read surrounding sentence via macOS native Accessibility (AXUIElement / AXSelectedTextRange)."""
+        if not selected_word or len(selected_word.split()) >= 8:
+            return ""
+        try:
+            import ctypes
+
+            class _CFRange(ctypes.Structure):
+                _fields_ = [("location", ctypes.c_long), ("length", ctypes.c_long)]
+
+            app_svc = ctypes.CDLL(
+                "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
+            )
+            cf = ctypes.CDLL(
+                "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+            )
+
+            cf.CFRelease.argtypes = [ctypes.c_void_p]
+            cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+            cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+            cf.CFStringGetLength.argtypes = [ctypes.c_void_p]
+            cf.CFStringGetLength.restype = ctypes.c_long
+            cf.CFStringGetCString.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_char_p,
+                ctypes.c_long,
+                ctypes.c_uint32,
+            ]
+            cf.CFStringGetCString.restype = ctypes.c_bool
+
+            app_svc.AXIsProcessTrusted.argtypes = []
+            app_svc.AXIsProcessTrusted.restype = ctypes.c_bool
+            app_svc.AXUIElementCreateSystemWide.argtypes = []
+            app_svc.AXUIElementCreateSystemWide.restype = ctypes.c_void_p
+            app_svc.AXUIElementCopyAttributeValue.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_void_p),
+            ]
+            app_svc.AXUIElementCopyAttributeValue.restype = ctypes.c_int32
+            app_svc.AXUIElementCopyParameterizedAttributeValue.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_void_p),
+            ]
+            app_svc.AXUIElementCopyParameterizedAttributeValue.restype = ctypes.c_int32
+            app_svc.AXValueGetValue.argtypes = [ctypes.c_void_p, ctypes.c_int32, ctypes.c_void_p]
+            app_svc.AXValueGetValue.restype = ctypes.c_bool
+            app_svc.AXValueCreate.argtypes = [ctypes.c_int32, ctypes.c_void_p]
+            app_svc.AXValueCreate.restype = ctypes.c_void_p
+
+            kCFStringEncodingUTF8 = 0x08000100
+            kAXValueCFRangeType = 4
+
+            if not app_svc.AXIsProcessTrusted():
+                return ""
+
+            def _mk_cfstr(s: str) -> ctypes.c_void_p:
+                return cf.CFStringCreateWithCString(None, s.encode("utf-8"), kCFStringEncodingUTF8)
+
+            def _cfstr_to_py(ref: ctypes.c_void_p) -> str:
+                if not ref:
+                    return ""
+                n = cf.CFStringGetLength(ref)
+                if n <= 0:
+                    return ""
+                buf_sz = max(64, n * 4 + 2)
+                buf = ctypes.create_string_buffer(buf_sz)
+                if cf.CFStringGetCString(ref, buf, buf_sz, kCFStringEncodingUTF8):
+                    return buf.value.decode("utf-8", errors="ignore")
+                return ""
+
+            sys_elem = app_svc.AXUIElementCreateSystemWide()
+            if not sys_elem:
+                return ""
+            focused_ref = ctypes.c_void_p()
+            attr_focused = _mk_cfstr("AXFocusedUIElement")
+            try:
+                err = app_svc.AXUIElementCopyAttributeValue(
+                    sys_elem, attr_focused, ctypes.byref(focused_ref)
+                )
+                if err != 0 or not focused_ref.value:
+                    return ""
+            finally:
+                if attr_focused:
+                    cf.CFRelease(attr_focused)
+                cf.CFRelease(sys_elem)
+
+            focused = focused_ref.value
+            try:
+                # 1. Read AXSelectedTextRange (CFRange)
+                rng = _CFRange(0, 0)
+                has_range = False
+                attr_range = _mk_cfstr("AXSelectedTextRange")
+                range_ref = ctypes.c_void_p()
+                try:
+                    if (
+                        app_svc.AXUIElementCopyAttributeValue(
+                            focused, attr_range, ctypes.byref(range_ref)
+                        )
+                        == 0
+                        and range_ref.value
+                    ):
+                        has_range = bool(
+                            app_svc.AXValueGetValue(
+                                range_ref.value, kAXValueCFRangeType, ctypes.byref(rng)
+                            )
+                        )
+                finally:
+                    if range_ref.value:
+                        cf.CFRelease(range_ref.value)
+                    if attr_range:
+                        cf.CFRelease(attr_range)
+
+                # 2. Primary: read AXValue (full text of focused text area) and slice around selection
+                attr_val = _mk_cfstr("AXValue")
+                val_ref = ctypes.c_void_p()
+                try:
+                    if (
+                        app_svc.AXUIElementCopyAttributeValue(
+                            focused, attr_val, ctypes.byref(val_ref)
+                        )
+                        == 0
+                        and val_ref.value
+                    ):
+                        full_text = _cfstr_to_py(val_ref.value)
+                        if full_text and len(full_text) > len(selected_word) + 4:
+                            if has_range:
+                                sent = extract_sentence_from_window(
+                                    full_text, rng.location, rng.length, selected_word
+                                )
+                            else:
+                                sent = extract_sentence_containing(full_text, selected_word)
+                            if sent and len(sent) > len(selected_word) + 4:
+                                return sent
+                finally:
+                    if val_ref.value:
+                        cf.CFRelease(val_ref.value)
+                    if attr_val:
+                        cf.CFRelease(attr_val)
+
+                # 3. Fallback: parameterized AXStringForRange (Safari / Chrome / Preview PDFKit)
+                if has_range:
+                    win_start = max(0, rng.location - 320)
+                    win_len = (rng.location - win_start) + rng.length + 320
+                    exp_rng = _CFRange(win_start, win_len)
+                    ax_rng = app_svc.AXValueCreate(kAXValueCFRangeType, ctypes.byref(exp_rng))
+                    attr_sfr = _mk_cfstr("AXStringForRange")
+                    str_ref = ctypes.c_void_p()
+                    try:
+                        if (
+                            ax_rng
+                            and app_svc.AXUIElementCopyParameterizedAttributeValue(
+                                focused, attr_sfr, ax_rng, ctypes.byref(str_ref)
+                            )
+                            == 0
+                            and str_ref.value
+                        ):
+                            chunk = _cfstr_to_py(str_ref.value)
+                            if chunk and len(chunk) > len(selected_word) + 4:
+                                sent = extract_sentence_containing(chunk, selected_word)
+                                if sent and len(sent) > len(selected_word) + 4:
+                                    return sent
+                    finally:
+                        if str_ref.value:
+                            cf.CFRelease(str_ref.value)
+                        if attr_sfr:
+                            cf.CFRelease(attr_sfr)
+                        if ax_rng:
+                            cf.CFRelease(ax_rng)
+            finally:
+                cf.CFRelease(focused)
+        except Exception:
+            return ""
         return ""
+
+    def _extract_context_sentence_uia(selected_word: str) -> str:
+        return _extract_context_sentence_macos(selected_word)
 
 # ============================================================================
 # Fallback (Linux / other)
@@ -511,6 +717,7 @@ class SelectionMonitor(QObject):
     selection_captured = Signal(str, str, int, int, str, str, bool)
     # Emitted asynchronously AFTER selection_captured so UIA never slows down word lookup!
     context_sentence_ready = Signal(str, str)  # (selected_word, extracted_sentence)
+    ocr_hotkey_triggered = Signal()
     global_click = Signal(int, int)
 
     def __init__(self, config: AppConfig, parent: QObject | None = None) -> None:
@@ -521,6 +728,8 @@ class SelectionMonitor(QObject):
         self._hotkey_listener: keyboard.GlobalHotKeys | None = None
         self._capture_lock = threading.Lock()
         self._capture_seq = 0
+        self._suppressed: bool = False
+        self._suppress_until: float = 0.0
 
         self._press_pos: tuple[int, int] | None = None
         self._press_time: float = 0.0
@@ -546,15 +755,23 @@ class SelectionMonitor(QObject):
             self._hotkey_listener = None
 
         hk = (self.config.hotkey or "<alt>+q").strip()
-        if not hk:
+        ocr_hk = (self.config.ocr_hotkey or "<alt>+s").strip()
+        hotkeys: dict[str, object] = {}
+        if hk:
+            hotkeys[hk] = self._on_hotkey_triggered
+        if ocr_hk and ocr_hk.lower() != hk.lower():
+            hotkeys[ocr_hk] = self._on_ocr_hotkey_triggered
+        if not hotkeys:
             return
         try:
-            self._hotkey_listener = keyboard.GlobalHotKeys({hk: self._on_hotkey_triggered})
+            self._hotkey_listener = keyboard.GlobalHotKeys(hotkeys)  # type: ignore[arg-type]
             self._hotkey_listener.daemon = True
             self._hotkey_listener.start()
         except Exception:
             try:
-                self._hotkey_listener = keyboard.GlobalHotKeys({"<alt>+q": self._on_hotkey_triggered})
+                self._hotkey_listener = keyboard.GlobalHotKeys(
+                    {"<alt>+q": self._on_hotkey_triggered, "<alt>+s": self._on_ocr_hotkey_triggered}
+                )
                 self._hotkey_listener.daemon = True
                 self._hotkey_listener.start()
             except Exception:
@@ -562,6 +779,17 @@ class SelectionMonitor(QObject):
 
     def reload_hotkey(self) -> None:
         self._start_hotkey()
+
+    def set_suppressed(self, suppressed: bool) -> None:
+        """Temporarily suppress global mouse-selection triggers (e.g. during OCR snip overlay)."""
+        self._suppressed = bool(suppressed)
+        if suppressed:
+            self._press_pos = None
+
+    def suppress_for(self, seconds: float) -> None:
+        """Ignore mouse-selection triggers for a short cooldown window."""
+        self._suppress_until = max(self._suppress_until, time.monotonic() + max(0.0, seconds))
+        self._press_pos = None
 
     def stop(self) -> None:
         if self._mouse_listener is not None:
@@ -581,6 +809,9 @@ class SelectionMonitor(QObject):
         if button != mouse.Button.left:
             return
         now = time.monotonic()
+        if self._suppressed or now < self._suppress_until:
+            self._press_pos = None
+            return
         if pressed:
             self._press_pos = (x, y)
             self._press_time = now
@@ -632,6 +863,9 @@ class SelectionMonitor(QObject):
             daemon=True,
         ).start()
 
+    def _on_ocr_hotkey_triggered(self) -> None:
+        self.ocr_hotkey_triggered.emit()
+
     def _capture_worker(
         self,
         seq: int,
@@ -667,12 +901,19 @@ class SelectionMonitor(QObject):
             cleaned = clean_text(copied)
             if not cleaned:
                 return
-            if len(cleaned) < self.config.min_word_length:
+            detected_lang = detect_text_language(cleaned)
+            min_len = 1 if detected_lang in ("zh-CN", "zh-TW", "ja", "ko") else self.config.min_word_length
+            if len(cleaned) < min_len:
                 return
-            if not from_hotkey and len(cleaned) > self.config.max_text_length:
+            eff_max_len = max(int(self.config.max_text_length or 2000), 1500)
+            if not from_hotkey and len(cleaned) > eff_max_len:
                 return
-            if not from_hotkey and self.config.ignore_non_english and not is_likely_english(cleaned):
-                return
+            if not from_hotkey:
+                if self.config.ignore_non_english and self.config.source_lang == "en":
+                    if not is_likely_english(cleaned):
+                        return
+                elif not is_meaningful_selection(cleaned):
+                    return
 
             pinned = (self.config.pinned_paper or "").strip()
             if pinned:
@@ -688,12 +929,13 @@ class SelectionMonitor(QObject):
             # Emit word IMMEDIATELY (< 50ms!) so local dictionary popup opens instantaneously!
             self.selection_captured.emit(cleaned, "", x, y, source, proc_name, force_direct)
 
-            # Extract surrounding sentence asynchronously in background without blocking the popup!
-            threading.Thread(
-                target=self._extract_sentence_async,
-                args=(seq, cleaned),
-                daemon=True,
-            ).start()
+            # Skip surrounding-sentence capture when user already selected a full sentence/paragraph
+            if not is_paragraph_or_sentence(cleaned):
+                threading.Thread(
+                    target=self._extract_sentence_async,
+                    args=(seq, cleaned),
+                    daemon=True,
+                ).start()
         finally:
             self._capture_lock.release()
 

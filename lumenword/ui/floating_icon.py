@@ -6,6 +6,7 @@ from PySide6.QtCore import Property, QPoint, QPropertyAnimation, QRectF, Qt, QTi
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QApplication, QWidget
 
+from lumenword.i18n import tr
 from lumenword.ui.motion import ease_out_curve
 
 
@@ -14,10 +15,11 @@ class FloatingTriggerIcon(QWidget):
 
     triggered = Signal()
 
-    def __init__(self, hover_to_expand: bool = True, theme: str = "light") -> None:
+    def __init__(self, hover_to_expand: bool = True, theme: str = "light", ui_lang: str = "zh") -> None:
         super().__init__(None)
         self._hover_to_expand = hover_to_expand
         self._theme = theme
+        self._ui_lang = ui_lang
         self._hovered = False
         self._pressed = False
         self._scale = 1.0
@@ -32,7 +34,7 @@ class FloatingTriggerIcon(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setFixedSize(44, 44)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("LumenWord 划词翻译（点击或悬停展开）")
+        self.setToolTip(tr("float_tooltip", ui_lang))
 
         self._auto_hide_timer = QTimer(self)
         self._auto_hide_timer.setSingleShot(True)
@@ -58,9 +60,12 @@ class FloatingTriggerIcon(QWidget):
 
     badgeScale = Property(float, get_badge_scale, set_badge_scale)
 
-    def set_preferences(self, hover_to_expand: bool, theme: str) -> None:
+    def set_preferences(self, hover_to_expand: bool, theme: str, ui_lang: str | None = None) -> None:
         self._hover_to_expand = hover_to_expand
         self._theme = theme
+        if ui_lang is not None:
+            self._ui_lang = ui_lang
+            self.setToolTip(tr("float_tooltip", ui_lang))
         self.update()
 
     def show_near(self, x: int, y: int) -> None:

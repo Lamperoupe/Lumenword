@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from lumenword.config import AppConfig
+from lumenword.i18n import tr
 from lumenword.storage import VocabStorage, parse_wordbook_file
 from lumenword.styles import get_palette
 from lumenword.ui.glass import apply_acrylic_glass, update_rounded_region
@@ -76,9 +77,10 @@ class ImportWordbookDialog(QDialog):
         root.setContentsMargins(20, 16, 20, 18)
         root.setSpacing(12)
 
+        ul = self.config.ui_lang
         # Frameless draggable header
         hdr = QHBoxLayout()
-        title = QLabel("导入单词本与本地极速词库")
+        title = QLabel(tr("imp_title", ul))
         title.setStyleSheet("font-size: 15.5px; font-weight: 700; letter-spacing: -0.3px;")
         hdr.addWidget(title)
         hdr.addStretch(1)
@@ -91,10 +93,7 @@ class ImportWordbookDialog(QDialog):
         hdr.addWidget(close_btn)
         root.addLayout(hdr)
 
-        desc = QLabel(
-            "支持导入 .txt / .json / .csv / .tsv 格式的词表或词典。"
-            "导入「本地极速词库」后，划词优先在本地 SQLite 索引检索（< 2ms 零网络延迟秒出释义）。"
-        )
+        desc = QLabel(tr("imp_desc", ul))
         desc.setWordWrap(True)
         desc.setObjectName("MutedLabel")
         root.addWidget(desc)
@@ -104,10 +103,10 @@ class ImportWordbookDialog(QDialog):
         pick_row.setSpacing(8)
         self.path_edit = QLineEdit()
         self.path_edit.setReadOnly(True)
-        self.path_edit.setPlaceholderText("选择本地 .txt / .json / .csv / .tsv 文件…")
+        self.path_edit.setPlaceholderText(tr("imp_path_ph", ul))
         pick_row.addWidget(self.path_edit, 1)
 
-        pick_btn = QPushButton("选择文件")
+        pick_btn = QPushButton(tr("imp_choose", ul))
         pick_btn.setIcon(draw_icon("upload", ic, 13))
         pick_btn.setIconSize(QSize(13, 13))
         pick_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -122,8 +121,8 @@ class ImportWordbookDialog(QDialog):
         ml.setContentsMargins(12, 10, 12, 10)
         ml.setSpacing(6)
 
-        self.radio_local_dict = QRadioButton("导入到「本地极速词库」（推荐大词典/考纲词表，毫秒级加速查词，不塞乱生词本）")
-        self.radio_vocab_book = QRadioButton("导入到「我的生词本」（直接加入个人生词本，自动词形去重）")
+        self.radio_local_dict = QRadioButton(tr("imp_radio_local", ul))
+        self.radio_vocab_book = QRadioButton(tr("imp_radio_vocab", ul))
         self.radio_local_dict.setChecked(True)
         grp = QButtonGroup(self)
         grp.addButton(self.radio_local_dict)
@@ -133,17 +132,17 @@ class ImportWordbookDialog(QDialog):
 
         name_row = QHBoxLayout()
         name_row.setSpacing(8)
-        name_lbl = QLabel("词库 / 来源名称")
+        name_lbl = QLabel(tr("imp_name_lbl", ul))
         name_lbl.setObjectName("SectionLabel")
         name_row.addWidget(name_lbl)
         self.name_edit = QLineEdit()
-        self.name_edit.setPlaceholderText("默认使用文件名，例如：GRE学术高频词")
+        self.name_edit.setPlaceholderText(tr("imp_name_ph", ul))
         name_row.addWidget(self.name_edit, 1)
         ml.addLayout(name_row)
         root.addWidget(mode_box)
 
         # Preview section
-        self.preview_lbl = QLabel("解析预览（尚未选择文件）")
+        self.preview_lbl = QLabel(tr("imp_preview_empty", ul))
         self.preview_lbl.setObjectName("SectionLabel")
         root.addWidget(self.preview_lbl)
 
@@ -153,11 +152,11 @@ class ImportWordbookDialog(QDialog):
 
         # Existing local dictionaries manager
         dict_hdr = QHBoxLayout()
-        self.dicts_lbl = QLabel("已导入的本地极速词库")
+        self.dicts_lbl = QLabel(tr("imp_dicts_hdr", ul))
         self.dicts_lbl.setObjectName("SectionLabel")
         dict_hdr.addWidget(self.dicts_lbl)
         dict_hdr.addStretch(1)
-        self.del_dict_btn = QPushButton("移除选中词库")
+        self.del_dict_btn = QPushButton(tr("imp_del_dict", ul))
         self.del_dict_btn.setObjectName("DangerButton")
         self.del_dict_btn.clicked.connect(self._delete_selected_dict)
         dict_hdr.addWidget(self.del_dict_btn)
@@ -173,11 +172,11 @@ class ImportWordbookDialog(QDialog):
         self.status_lbl.setObjectName("MutedLabel")
         footer.addWidget(self.status_lbl, 1)
 
-        cancel_btn = QPushButton("关闭")
+        cancel_btn = QPushButton(tr("close", ul))
         cancel_btn.clicked.connect(self.reject)
         footer.addWidget(cancel_btn)
 
-        self.import_btn = QPushButton("开始导入")
+        self.import_btn = QPushButton(tr("imp_start", ul))
         self.import_btn.setObjectName("PrimaryButton")
         self.import_btn.setEnabled(False)
         self.import_btn.setCursor(Qt.CursorShape.PointingHandCursor)
